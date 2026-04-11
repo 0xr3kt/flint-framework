@@ -79,3 +79,9 @@ export class RateLimiter {
     };
   }
 }
+
+// Handle edge case where GitHub returns 0 remaining but reset is in the past
+export function isRateLimitStale(remaining: number, resetAt: number): boolean {
+  const now = Math.floor(Date.now() / 1000);
+  return remaining === 0 && resetAt < now;
+}
