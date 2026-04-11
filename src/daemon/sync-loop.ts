@@ -15,6 +15,8 @@ import {
 import { archivePrFiles } from '../db/queries/file_history.js';
 import { upsertHarvestedDecision } from '../db/queries/harvested_decisions.js';
 import { upsertPatches } from '../db/queries/pr_patches.js';
+import { upsertCommits, cleanOldCommits } from '../db/queries/repo_commits.js';
+import type { RepoCommit } from '../db/queries/repo_commits.js';
 import {
   getTeamStateHash,
   setTeamStateHash,
@@ -252,6 +254,30 @@ export async function syncRepo(repo: string): Promise<{
       markPrClosed(db, repo, existing.pr_number);
       prsClosed++;
     }
+  }
+
+  // Fetch recent commits from default branch (team activity)
+  try {
+    const baseBranch = config.base_branch ?? 'main';
+    const commitNodes = await client.fetchRecentCommits(owner, name, baseBranch, 30);
+    const commits: RepoCommit[] = commitNodes.map(c => ({
+      sha: c.oid,
+      repo,
+      short_sha: c.abbreviatedOid,
+      author_login: c.author.user?.login ?? 'unknown',
+      author_name: c.author.name ?? 'unknown',
+      message: c.message.split('\n')[0]!,  // first line only
+      committed_at: Math.floor(new Date(c.committedDate).getTime() / 1000),
+      branch: c.associatedPullRequests.nodes[0]?.headRefName ?? baseBranch,
+    }));
+    if (commits.length > 0) {
+      upsertCommits(db, commits);
+    }
+    // Cleanup commits older than 90 days
+    cleanOldCommits(db, repo, 90);
+  } catch (err) {
+    // Non-fatal — commits are supplementary data
+    console.log(`[sync] Could not fetch commits: ${err instanceof Error ? err.message : err}`);
   }
 
   // Detect stacked PRs: if PR B's base branch is another PR's head branch, they're stacked

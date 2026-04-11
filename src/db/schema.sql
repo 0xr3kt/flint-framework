@@ -156,6 +156,20 @@ CREATE TABLE IF NOT EXISTS pr_review_comments (
 CREATE INDEX IF NOT EXISTS idx_comments_file ON pr_review_comments(repo, file_path);
 CREATE INDEX IF NOT EXISTS idx_comments_pr ON pr_review_comments(repo, pr_number);
 
+-- repo_commits: recent commits fetched from GitHub API (team activity)
+CREATE TABLE IF NOT EXISTS repo_commits (
+  sha TEXT NOT NULL,
+  repo TEXT NOT NULL,
+  short_sha TEXT NOT NULL,
+  author_login TEXT NOT NULL,
+  author_name TEXT NOT NULL,
+  message TEXT NOT NULL,
+  committed_at INTEGER NOT NULL,
+  branch TEXT,
+  PRIMARY KEY (repo, sha)
+);
+CREATE INDEX IF NOT EXISTS idx_commits_repo_time ON repo_commits(repo, committed_at DESC);
+
 -- ═══════════════════════════════════════════════════════════════════════════
 -- CODE INTELLIGENCE TABLES
 -- ═══════════════════════════════════════════════════════════════════════════

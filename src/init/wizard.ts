@@ -343,8 +343,32 @@ export async function runInitWizard(): Promise<void> {
     }
   }
 
-  // 4. Write config
-  const config: DevSyncConfig = {
+  // 4. Set up team presence (shared gist for live status)
+  let presenceGistId: string | undefined;
+  if (token) {
+    // Check if config already has a gist ID (teammate already set it up)
+    const existingConfigPath = join(getDevSyncDir(), 'config.json');
+    if (existsSync(existingConfigPath)) {
+      try {
+        const existing = JSON.parse(readFileSync(existingConfigPath, 'utf-8')) as { presence_gist_id?: string };
+        presenceGistId = existing.presence_gist_id;
+      } catch { /* ignore */ }
+    }
+
+    if (!presenceGistId) {
+      const presenceSpinner = ora('Setting up team presence...').start();
+      try {
+        const { createPresenceGist } = await import('../presence/heartbeat.js');
+        presenceGistId = await createPresenceGist(token);
+        presenceSpinner.succeed('Team presence board created');
+      } catch {
+        presenceSpinner.info('Team presence skipped (add gist scope to enable)');
+      }
+    }
+  }
+
+  // 5. Write config
+  const config: DevSyncConfig & { presence_gist_id?: string } = {
     repo: detected.repo,
     owner: detected.owner,
     name: detected.name,
@@ -353,8 +377,9 @@ export async function runInitWizard(): Promise<void> {
     stale_pr_days: 21,
     team_members: [],
     context_refresh_interval: 600,
+    ...(presenceGistId ? { presence_gist_id: presenceGistId } : {}),
   };
-  writeConfig(config);
+  writeConfig(config as DevSyncConfig);
 
   // Create decisions directory + schema
   const decisionsDir = join(getDevSyncDir(), 'decisions');

@@ -81,6 +81,18 @@ async function runFullSync(repo: string): Promise<void> {
     syncComplete = true;
     consecutiveFailures = 0;
 
+    // Publish presence heartbeat (non-blocking, non-fatal)
+    try {
+      const configPath = join(process.cwd(), '.devsync', 'config.json');
+      if (existsSync(configPath)) {
+        const config = JSON.parse(readFileSync(configPath, 'utf-8')) as { presence_gist_id?: string };
+        if (config.presence_gist_id) {
+          const { publishPresence } = await import('../presence/heartbeat.js');
+          publishPresence(config.presence_gist_id).catch(() => {});
+        }
+      }
+    } catch { /* presence is optional */ }
+
     // Adapt poll interval based on repo activity
     if (syncResult?.pollIntervalMs && syncResult.pollIntervalMs !== currentIntervalMs) {
       const oldMs = currentIntervalMs;
@@ -116,7 +128,7 @@ interface RpcResponse {
   error?: string;
 }
 
-function handleMessage(req: RpcRequest): RpcResponse {
+async function handleMessage(req: RpcRequest): Promise<RpcResponse> {
   const db = getDb();
   const now = Math.floor(Date.now() / 1000);
 
@@ -304,6 +316,37 @@ function handleMessage(req: RpcRequest): RpcResponse {
         return { id: req.id, result: { hotmap } };
       }
 
+      case 'get_team_presence': {
+        try {
+          const configPath = join(process.cwd(), '.devsync', 'config.json');
+          if (!existsSync(configPath)) return { id: req.id, result: { members: [] } };
+          const config = JSON.parse(readFileSync(configPath, 'utf-8')) as { presence_gist_id?: string };
+          if (!config.presence_gist_id) return { id: req.id, result: { members: [], setup_needed: true } };
+          const { readTeamPresence } = await import('../presence/heartbeat.js');
+          const members = await readTeamPresence(config.presence_gist_id);
+          return { id: req.id, result: { members } };
+        } catch (err) {
+          return { id: req.id, result: { members: [], error: (err as Error).message } };
+        }
+      }
+
+      case 'get_team_commits': {
+        const repo = req.params?.repo as string;
+        const days = (req.params?.days as number) ?? 30;
+        if (!repo) return { id: req.id, error: 'repo is required' };
+
+        const since = Math.floor(Date.now() / 1000) - days * 86400;
+        const commits = db.prepare(`
+          SELECT sha, short_sha, author_login, author_name, message, committed_at, branch
+          FROM repo_commits
+          WHERE repo = ? AND committed_at > ?
+          ORDER BY committed_at DESC
+          LIMIT 100
+        `).all(repo, since);
+
+        return { id: req.id, result: { commits } };
+      }
+
       case 'who_is_on_paths': {
         const repo = req.params?.repo as string;
         const paths = req.params?.paths as string[];
@@ -472,7 +515,7 @@ function startSocketServer(): Promise<void> {
     server = createServer((socket) => {
       let buffer = '';
 
-      socket.on('data', (chunk) => {
+      socket.on('data', async (chunk) => {
         buffer += chunk.toString();
         const lines = buffer.split('\n');
         buffer = lines.pop() ?? ''; // keep incomplete line in buffer
@@ -489,7 +532,7 @@ function startSocketServer(): Promise<void> {
             continue;
           }
 
-          const response = handleMessage(req);
+          const response = await handleMessage(req);
           socket.write(JSON.stringify(response) + '\n');
         }
       });

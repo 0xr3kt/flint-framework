@@ -81,6 +81,33 @@ export interface PRReviewCommentsResponse {
   rateLimit: GitHubRateLimit;
 }
 
+export interface CommitNode {
+  oid: string;
+  abbreviatedOid: string;
+  message: string;
+  committedDate: string;
+  author: {
+    user: { login: string } | null;
+    name: string;
+  };
+  associatedPullRequests: {
+    nodes: Array<{ headRefName: string }>;
+  };
+}
+
+export interface RecentCommitsResponse {
+  repository: {
+    ref: {
+      target: {
+        history: {
+          nodes: CommitNode[];
+        };
+      };
+    } | null;
+  };
+  rateLimit: GitHubRateLimit;
+}
+
 export interface RepoInfoResponse {
   repository: {
     defaultBranchRef: { name: string } | null;

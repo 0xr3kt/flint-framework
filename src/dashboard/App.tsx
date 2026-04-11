@@ -5,7 +5,7 @@ import { useDaemon } from './hooks/useDaemon.js';
 import { sendToDaemon } from '../mcp/daemon-client.js';
 import { readDecisions } from '../decisions/reader.js';
 import type { ConflictAlert, PullRequest } from '../types.js';
-import type { HotZone, Decision, ActivityData, GitCommit, GitBranch } from './hooks/useDaemon.js';
+import type { HotZone, Decision, ActivityData, GitCommit, GitBranch, UserPresence } from './hooks/useDaemon.js';
 
 type Tab = 'team' | 'conflicts' | 'hotzones' | 'decisions' | 'context' | 'activity' | 'before';
 
@@ -321,13 +321,42 @@ function ContextTab({ context, dataAge }: { context: string | null; dataAge: num
 
 // ── Tab 6: Activity ──────────────────────────────────────────────────────────
 
-function ActivityTab({ activity }: { activity: ActivityData | null }) {
+function ActivityTab({ activity, presence, conflicts }: { activity: ActivityData | null; presence: UserPresence[]; conflicts: ConflictAlert[] }) {
   if (!activity) {
     return (
       <Box paddingY={2}>
         <Text color="gray" dimColor>Loading git activity...</Text>
       </Box>
     );
+  }
+
+  // Calculate risk per user: check if their branch/files overlap with anyone else
+  function getUserRisk(user: UserPresence): { level: string; color: string; reason: string } {
+    // Check if user's branch has a conflict
+    const userConflicts = conflicts.filter(c =>
+      c.branch_a === user.branch || c.branch_b === user.branch ||
+      c.author_a === user.user || c.author_b === user.user
+    );
+    if (userConflicts.some(c => c.severity === 'critical' || c.severity === 'high')) {
+      return { level: 'HIGH', color: 'red', reason: 'active conflict' };
+    }
+    if (userConflicts.length > 0) {
+      return { level: 'MED', color: 'yellow', reason: 'file overlap' };
+    }
+    // Check if modified files overlap with other presence members
+    if (user.modified_files.length > 0) {
+      for (const other of presence) {
+        if (other.user === user.user) continue;
+        const overlap = user.modified_files.filter(f => other.modified_files.includes(f));
+        if (overlap.length > 0) {
+          return { level: 'MED', color: 'yellow', reason: `editing same files as @${other.user}` };
+        }
+      }
+    }
+    if (!user.last_commit?.pushed) {
+      return { level: 'LOW', color: 'cyan', reason: 'unpushed commit' };
+    }
+    return { level: '—', color: 'green', reason: '' };
   }
 
   const { commits, branches, stats } = activity;
@@ -365,6 +394,43 @@ function ActivityTab({ activity }: { activity: ActivityData | null }) {
           <Text bold>{branches.length}</Text>
         </Box>
       </Box>
+
+      {/* Live Team Presence */}
+      {presence.length > 0 && (
+        <Box flexDirection="column" marginBottom={1}>
+          <Text bold>Live Team Status</Text>
+          {presence.map(p => {
+            const risk = getUserRisk(p);
+            const age = p.last_commit ? fmtAge(Math.floor(Date.now() / 1000) - p.last_commit.at) : '';
+            const pushStatus = p.last_commit && !p.last_commit.pushed
+              ? ' PUSH PENDING'
+              : '';
+            return (
+              <Box key={p.user} gap={1} paddingLeft={1}>
+                <Text color={p.online ? 'green' : 'gray'}>{p.online ? '●' : '○'}</Text>
+                <Text bold color="cyan">@{p.user.padEnd(14)}</Text>
+                <Text>{p.branch.padEnd(28)}</Text>
+                {pushStatus && <Text bold color="yellow">{pushStatus}</Text>}
+                {!pushStatus && age && <Text color="gray">{age}</Text>}
+                {risk.level !== '—' && (
+                  <Text bold color={risk.color}> [{risk.level}] {risk.reason}</Text>
+                )}
+              </Box>
+            );
+          })}
+          {presence.some(p => p.modified_files.length > 0) && (
+            <Box flexDirection="column" paddingLeft={3} marginTop={1}>
+              <Text color="gray" dimColor>Active edits:</Text>
+              {presence.filter(p => p.modified_files.length > 0).map(p => (
+                <Box key={p.user} paddingLeft={1} gap={1}>
+                  <Text color="gray">@{p.user}:</Text>
+                  <Text color="gray" dimColor>{p.modified_files.slice(0, 3).join(', ')}{p.modified_files.length > 3 ? ` +${p.modified_files.length - 3}` : ''}</Text>
+                </Box>
+              ))}
+            </Box>
+          )}
+        </Box>
+      )}
 
       {/* Branches */}
       <Box flexDirection="column" marginBottom={1}>
@@ -629,7 +695,7 @@ export function App({ repo }: AppProps) {
         ) : activeTab === 'context' ? (
           <ContextTab context={d.context} dataAge={d.dataAge} />
         ) : activeTab === 'activity' ? (
-          <ActivityTab activity={d.activity} />
+          <ActivityTab activity={d.activity} presence={d.presence} conflicts={d.conflicts} />
         ) : (
           <BeforeTab repo={repo} isActive={activeTab === 'before'} />
         )}

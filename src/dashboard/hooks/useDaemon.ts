@@ -48,6 +48,21 @@ export interface ActivityData {
   };
 }
 
+export interface UserPresence {
+  user: string;
+  branch: string;
+  last_commit: {
+    sha: string;
+    short_sha: string;
+    message: string;
+    at: number;
+    pushed: boolean;
+  } | null;
+  modified_files: string[];
+  online: boolean;
+  last_heartbeat: number;
+}
+
 export interface DaemonData {
   prs: PullRequest[];
   conflicts: ConflictAlert[];
@@ -55,6 +70,7 @@ export interface DaemonData {
   decisions: Decision[];
   context: string | null;
   activity: ActivityData | null;
+  presence: UserPresence[];
   currentBranch: string | null;
   dataAge: number | null;
   loading: boolean;
@@ -81,6 +97,7 @@ export function useDaemon(repo: string, refreshIntervalMs = 30_000): DaemonData 
     decisions: [],
     context: null,
     activity: null,
+    presence: [],
     currentBranch: getCurrentBranch(),
     dataAge: null,
     loading: true,
@@ -91,13 +108,14 @@ export function useDaemon(repo: string, refreshIntervalMs = 30_000): DaemonData 
   const fetchData = useCallback(async () => {
     setData((prev) => ({ ...prev, loading: true, error: null }));
     try {
-      const [conflictsResult, prsResult, hotmapResult, statusResult, decisionsResult, contextResult] = await Promise.allSettled([
+      const [conflictsResult, prsResult, hotmapResult, statusResult, decisionsResult, contextResult, presenceResult] = await Promise.allSettled([
         sendToDaemon<{ conflicts: ConflictAlert[]; data_age_seconds: number | null }>('get_conflicts', { repo }),
         sendToDaemon<{ prs: PullRequest[] }>('get_prs', { repo }),
         sendToDaemon<{ hotmap: HotZone[] }>('get_hotmap', { repo }),
         sendToDaemon<{ data_age_seconds: number | null }>('get_status', {}),
         sendToDaemon<{ decisions: Decision[] }>('get_harvested_decisions', { repo }),
         sendToDaemon<{ content: string }>('get_context', { repo, tier: 'standard' }),
+        sendToDaemon<{ members: UserPresence[] }>('get_team_presence', {}),
       ]);
 
       const conflicts = conflictsResult.status === 'fulfilled' ? conflictsResult.value.conflicts : [];
@@ -105,6 +123,7 @@ export function useDaemon(repo: string, refreshIntervalMs = 30_000): DaemonData 
       const hotmap = hotmapResult.status === 'fulfilled' ? hotmapResult.value.hotmap : [];
       const decisions = decisionsResult.status === 'fulfilled' ? decisionsResult.value.decisions : [];
       const context = contextResult.status === 'fulfilled' ? contextResult.value.content : null;
+      const presence = presenceResult.status === 'fulfilled' ? presenceResult.value.members : [];
       const dataAge =
         conflictsResult.status === 'fulfilled'
           ? conflictsResult.value.data_age_seconds
@@ -112,14 +131,37 @@ export function useDaemon(repo: string, refreshIntervalMs = 30_000): DaemonData 
           ? statusResult.value.data_age_seconds
           : null;
 
-      // Fetch activity from local git (doesn't need daemon)
+      // Fetch activity: team commits from GitHub API (via daemon) + local branches/stats
       let activity: ActivityData | null = null;
       try {
-        const { parseGitLog, parseGitBranches, getRepoStats } = await import('../../git/local-activity.js');
+        const { parseGitBranches, getRepoStats } = await import('../../git/local-activity.js');
         const repoPath = process.cwd();
-        const commits = parseGitLog(repoPath, 30, 50);
         const branches = parseGitBranches(repoPath);
         const stats = getRepoStats(repoPath);
+
+        // Try to get team commits from daemon (GitHub API data)
+        let commits: GitCommit[] = [];
+        try {
+          const teamCommits = await sendToDaemon<{ commits: Array<{
+            sha: string; short_sha: string; author_login: string; author_name: string;
+            message: string; committed_at: number; branch: string | null;
+          }> }>('get_team_commits', { repo, days: 30 });
+          commits = teamCommits.commits.map(c => ({
+            hash: c.sha,
+            short_hash: c.short_sha,
+            author_name: c.author_name,
+            timestamp: c.committed_at,
+            message: c.message,
+            branch: c.branch ?? 'main',
+            files: [],
+          }));
+        } catch {
+          // Fallback to local git if daemon doesn't have commits yet
+          const { parseGitLog } = await import('../../git/local-activity.js');
+          const localCommits = parseGitLog(repoPath, 30, 50);
+          commits = localCommits;
+        }
+
         activity = { commits, branches, stats };
       } catch { /* git data is optional */ }
 
@@ -130,6 +172,7 @@ export function useDaemon(repo: string, refreshIntervalMs = 30_000): DaemonData 
         decisions,
         context,
         activity,
+        presence,
         currentBranch: getCurrentBranch(),
         dataAge,
         loading: false,

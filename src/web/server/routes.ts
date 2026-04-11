@@ -407,9 +407,35 @@ export function registerRoutes(app: Express, repo: string): void {
   app.get('/api/activity', (_req: Request, res: Response) => {
     const days = _req.query.days ? parseInt(_req.query.days as string) : 30;
     try {
-      const commits = parseGitLog(process.cwd(), days);
       const branches = parseGitBranches(process.cwd());
       const stats = getRepoStats(process.cwd());
+
+      // Try GitHub API commits from daemon DB first (shows ALL teammates)
+      let commits: ReturnType<typeof parseGitLog>;
+      try {
+        const { getDb } = require('../../db/index.js');
+        const { getRecentCommits } = require('../../db/queries/repo_commits.js');
+        const db = getDb();
+        const teamCommits = getRecentCommits(db, repo, days);
+        if (teamCommits.length > 0) {
+          commits = teamCommits.map((c: any) => ({
+            hash: c.sha,
+            short_hash: c.short_sha,
+            author_name: c.author_name,
+            author_email: '',
+            timestamp: c.committed_at,
+            message: c.message,
+            branch: c.branch ?? 'main',
+            files: [],
+          }));
+        } else {
+          commits = parseGitLog(process.cwd(), days);
+        }
+      } catch {
+        // Fallback to local git
+        commits = parseGitLog(process.cwd(), days);
+      }
+
       res.json({ commits, branches, stats });
     } catch (err) {
       res.status(500).json({ error: 'Git error', message: (err as Error).message });

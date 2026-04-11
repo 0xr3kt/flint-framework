@@ -91,6 +91,35 @@ export const PR_REVIEW_COMMENTS_QUERY = `
   }
 `;
 
+export const RECENT_COMMITS_QUERY = `
+  query RecentCommits($owner: String!, $repo: String!, $since: GitTimestamp!, $branch: String!) {
+    rateLimit { remaining resetAt }
+    repository(owner: $owner, name: $repo) {
+      ref(qualifiedName: $branch) {
+        target {
+          ... on Commit {
+            history(first: 100, since: $since) {
+              nodes {
+                oid
+                abbreviatedOid
+                message
+                committedDate
+                author {
+                  user { login }
+                  name
+                }
+                associatedPullRequests(first: 1) {
+                  nodes { headRefName }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
 export const REPO_INFO_QUERY = `
   query RepoInfo($owner: String!, $repo: String!) {
     rateLimit { remaining resetAt }

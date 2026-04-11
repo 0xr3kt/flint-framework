@@ -3,8 +3,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type Database from 'better-sqlite3';
 import { RateLimiter } from './rate-limiter.js';
-import { OPEN_PRS_QUERY, REPO_INFO_QUERY, PR_REVIEW_COMMENTS_QUERY } from './queries.js';
-import type { GitHubPR, PRsQueryResponse, RepoInfoResponse, PRReviewCommentsResponse, ReviewCommentNode } from './types.js';
+import { OPEN_PRS_QUERY, REPO_INFO_QUERY, PR_REVIEW_COMMENTS_QUERY, RECENT_COMMITS_QUERY } from './queries.js';
+import type { GitHubPR, PRsQueryResponse, RepoInfoResponse, PRReviewCommentsResponse, ReviewCommentNode, RecentCommitsResponse, CommitNode } from './types.js';
 
 const GITHUB_GRAPHQL_URL = 'https://api.github.com/graphql';
 const TOKEN_FILE = join(homedir(), '.devsync', '.env');
@@ -226,6 +226,21 @@ export class GitHubClient {
     } while (cursor !== null);
 
     return allComments;
+  }
+
+  async fetchRecentCommits(
+    owner: string,
+    repo: string,
+    branch: string,
+    sinceDaysAgo = 30,
+  ): Promise<CommitNode[]> {
+    const since = new Date(Date.now() - sinceDaysAgo * 86400 * 1000).toISOString();
+    const result = await this.graphql<RecentCommitsResponse>(
+      RECENT_COMMITS_QUERY,
+      { owner, repo, since, branch: `refs/heads/${branch}` },
+      `commits:${owner}/${repo}:${branch}`,
+    );
+    return result.repository.ref?.target.history.nodes ?? [];
   }
 
   getRateLimiterStatus() {
