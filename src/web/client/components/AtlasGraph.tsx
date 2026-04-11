@@ -2,114 +2,198 @@ import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { cn } from '@/lib/utils';
 import { FileInspectorLayout } from '@/components/FileInspectorLayout';
 
-interface AtlasNode {
-  id: string; dir: string; active_prs: number; authors: string[];
-  churn: number; conflict_severity: string | null;
-  ownership: Array<{ author: string; weight: number }>;
-  line_ranges: Record<string, Array<[number, number]>>;
+// ── Types ──
+
+interface CGNode {
+  id: number; name: string; kind: string; filePath: string;
+  dir: string; startLine: number; endLine: number; isExported: number;
+  callerCount: number; calleeCount: number;
 }
-interface AtlasEdge {
-  source: string; target: string; type: 'co-change' | 'conflict';
-  weight: number; pr_numbers: number[]; severity?: string; reasons?: string[];
+interface CGEdge {
+  source: number; target: number; type: string; confidence: number;
 }
-interface AtlasGraphData {
-  nodes: AtlasNode[]; edges: AtlasEdge[];
-  meta: { total_files: number; total_prs: number; total_conflicts: number };
+interface CGData { nodes: CGNode[]; edges: CGEdge[]; }
+
+interface PRFile {
+  file_path: string; pr_number: number; author_login: string;
+  branch: string; additions: number; deletions: number;
 }
-interface GNode { id: string; name: string; val: number; color: string; _atlas: AtlasNode; x?: number; y?: number; z?: number; fx?: number; fy?: number; fz?: number; }
-interface GLink { source: string | GNode; target: string | GNode; color: string; width: number; _type: string; _id: string; }
+interface ConflictFile {
+  file_path: string; severity: string; branch_a: string; branch_b: string;
+  author_a: string; author_b: string;
+}
+interface AtlasOverlay {
+  pr_files: PRFile[];
+  conflicts: ConflictFile[];
+  total_prs: number;
+}
+
+interface GNode {
+  id: string; name: string; val: number; color: string;
+  _kind: string; _file: string; _conn: number;
+  _prActive: boolean; _conflictSev: string | null; _prAuthors: string[];
+  x?: number; y?: number; fx?: number; fy?: number;
+}
+interface GLink {
+  source: string | GNode; target: string | GNode;
+  color: string; width: number; _type: string;
+}
 
 function shortName(id: string) { return id.split('/').pop() ?? id; }
-const SEV_CLR: Record<string, string> = { critical: '#f87171', high: '#fb923c', medium: '#facc15', low: '#a1a1aa' };
-const SEV_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 
-function nColor(n: AtlasNode): string {
-  if (n.conflict_severity && SEV_CLR[n.conflict_severity]) return SEV_CLR[n.conflict_severity];
-  return n.active_prs > 0 ? '#94a3b8' : '#52525b';
-}
+// Monochrome palette — base state
+const MONO = {
+  node: '#3f3f46',        // zinc-700
+  nodeDim: '#27272a',     // zinc-800
+  edge: '#27272a',        // zinc-800 (very subtle)
+  edgeDim: '#18181b',     // zinc-900
+  label: '#52525b',       // zinc-600
+  labelDim: '#27272a',    // zinc-800
+};
 
-// Node size: min 5, max 25. Scales with churn using sqrt for natural area-proportional sizing
-function nSize(churn: number, maxChurn: number): number {
-  const normalized = Math.sqrt(churn + 1) / Math.sqrt(maxChurn + 1); // 0 to 1
-  return 5 + normalized * 20; // 5 to 25
-}
+// Activity overlay colors
+const ACTIVITY = {
+  prNode: '#22d3ee',      // cyan-400 — files in active PRs
+  prEdge: '#164e63',      // cyan-900 — edges between PR files
+  prGlow: '#06b6d4',      // cyan-500
+};
+
+const SEV_CLR: Record<string, string> = {
+  critical: '#ef4444', high: '#f97316', medium: '#eab308', low: '#a1a1aa'
+};
+const SEV_GLOW: Record<string, string> = {
+  critical: '#dc2626', high: '#ea580c', medium: '#ca8a04', low: '#71717a'
+};
 
 export default function AtlasGraph({ repo }: { repo: string }) {
   const containerRef = useRef<HTMLDivElement>(null);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const graphRef = useRef<any>(null);
-  const [mode, setMode] = useState<'2d' | '3d'>('2d');
+  const [codeData, setCodeData] = useState<CGData | null>(null);
+  const [overlay, setOverlay] = useState<AtlasOverlay | null>(null);
   const [inspectedFile, setInspectedFile] = useState<string | null>(null);
-  const [graphData, setGraphData] = useState<AtlasGraphData | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [repelForce, setRepelForce] = useState(50);
   const [linkDist, setLinkDist] = useState(50);
 
-  // Highlight state — used by hover AND conflict filter
   const hlNodes = useRef(new Set<string>());
   const hlLinks = useRef(new Set<GLink>());
-  const [activeFilter, setActiveFilter] = useState<string | null>(null); // null | 'all' | severity
 
-  // Conflict list derived from data
-  const conflicts = graphData?.edges.filter(e => e.type === 'conflict') ?? [];
-  const conflictNodes = new Set(conflicts.flatMap(c => [c.source, c.target]));
-
-  // ── Fetch data once ──
+  // ── Fetch code graph + PR overlay ──
   useEffect(() => {
     let cancelled = false;
-    fetch(`/api/atlas?repo=${encodeURIComponent(repo)}`)
-      .then(r => r.json())
-      .then((data: AtlasGraphData) => { if (!cancelled) setGraphData(data); })
-      .catch(() => {});
+    Promise.all([
+      fetch(`/api/code-graph?repo=${encodeURIComponent(repo)}`).then(r => r.json()),
+      fetch(`/api/atlas/overlay?repo=${encodeURIComponent(repo)}`).then(r => r.json()).catch(() => ({ pr_files: [], conflicts: [], total_prs: 0 })),
+    ]).then(([code, ov]: [CGData, AtlasOverlay]) => {
+      if (!cancelled) { setCodeData(code); setOverlay(ov); }
+    }).catch(() => {});
     return () => { cancelled = true; };
   }, [repo]);
 
-  // ── Apply conflict filter ──
-  const applyFilter = useCallback((filter: string | null) => {
-    setActiveFilter(filter);
-    hlNodes.current.clear();
-    hlLinks.current.clear();
-
-    if (filter && graphData) {
-      const relevantEdges = filter === 'all'
-        ? graphData.edges.filter(e => e.type === 'conflict')
-        : graphData.edges.filter(e => e.type === 'conflict' && e.severity === filter);
-
-      for (const e of relevantEdges) {
-        hlNodes.current.add(e.source);
-        hlNodes.current.add(e.target);
-      }
-    }
-    // Force re-render
-    graphRef.current?.nodeColor?.(graphRef.current.nodeColor());
-    graphRef.current?.linkColor?.(graphRef.current.linkColor());
-  }, [graphData]);
-
-  // ── Create graph ──
+  // ── Build graph ──
   useEffect(() => {
-    if (!graphData || !containerRef.current) return;
+    if (!codeData || !containerRef.current) return;
     const el = containerRef.current;
     let dead = false;
 
-    const is3D = mode === '3d';
-    const max = Math.max(...graphData.nodes.map(n => n.churn), 1);
-    const gNodes: GNode[] = graphData.nodes.map(n => ({
-      id: n.id, name: shortName(n.id),
-      val: nSize(n.churn, max),
-      color: nColor(n), _atlas: n,
-    }));
-    const gLinks: GLink[] = graphData.edges.map((e, i) => ({
-      source: e.source, target: e.target,
-      color: e.type === 'conflict' ? '#fb923c' : '#71717a',
-      width: e.type === 'conflict' ? (is3D ? 3 : 2) : (is3D ? 1.5 : 0.8),
-      _type: e.type, _id: `${i}`,
-    }));
+    // Build PR lookup sets
+    const prFileSet = new Set<string>();
+    const prFileAuthors = new Map<string, Set<string>>();
+    const prFilePRCount = new Map<string, number>();
+    const conflictFileMap = new Map<string, string>(); // file → worst severity
+
+    if (overlay) {
+      for (const pf of overlay.pr_files) {
+        prFileSet.add(pf.file_path);
+        if (!prFileAuthors.has(pf.file_path)) prFileAuthors.set(pf.file_path, new Set());
+        prFileAuthors.get(pf.file_path)!.add(pf.author_login);
+        prFilePRCount.set(pf.file_path, (prFilePRCount.get(pf.file_path) ?? 0) + 1);
+      }
+      const sevRank: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+      for (const cf of overlay.conflicts) {
+        const existing = conflictFileMap.get(cf.file_path);
+        if (!existing || (sevRank[cf.severity] ?? 9) < (sevRank[existing] ?? 9)) {
+          conflictFileMap.set(cf.file_path, cf.severity);
+        }
+      }
+    }
+
+    // Map symbol IDs to files for checking PR membership
+    const symbolFileMap = new Map<number, string>();
+    for (const s of codeData.nodes) symbolFileMap.set(s.id, s.filePath);
+
+    // Check if a symbol is in an active PR file
+    function isSymbolInPR(sym: CGNode): boolean {
+      return prFileSet.has(sym.filePath);
+    }
+    function getSymbolConflict(sym: CGNode): string | null {
+      return conflictFileMap.get(sym.filePath) ?? null;
+    }
+
+    // Connection count per symbol
+    const connCount = new Map<number, number>();
+    for (const r of codeData.edges) {
+      connCount.set(r.source, (connCount.get(r.source) ?? 0) + 1);
+      connCount.set(r.target, (connCount.get(r.target) ?? 0) + 1);
+    }
+
+    // Build nodes — monochrome base, colored by activity
+    const symMap = new Map<number, CGNode>();
+    for (const s of codeData.nodes) symMap.set(s.id, s);
+
+    const gNodes: GNode[] = codeData.nodes.map(s => {
+      const conn = connCount.get(s.id) ?? 0;
+      const inPR = isSymbolInPR(s);
+      const conflictSev = getSymbolConflict(s);
+      const authors = [...(prFileAuthors.get(s.filePath) ?? [])];
+
+      let color = MONO.node;
+      if (conflictSev) color = SEV_CLR[conflictSev] ?? MONO.node;
+      else if (inPR) color = ACTIVITY.prNode;
+
+      return {
+        id: String(s.id), name: s.name, val: 2 + conn / 2,
+        color, _kind: s.kind, _file: s.filePath, _conn: conn,
+        _prActive: inPR, _conflictSev: conflictSev, _prAuthors: authors,
+      };
+    });
+
+    // Build edges — only calls + imports, monochrome unless between PR files
+    const gLinks: GLink[] = codeData.edges
+      .filter(r => r.type === 'calls' || r.type === 'imports')
+      .map(r => {
+        const srcFile = symbolFileMap.get(r.source);
+        const tgtFile = symbolFileMap.get(r.target);
+        const bothInPR = srcFile && tgtFile && prFileSet.has(srcFile) && prFileSet.has(tgtFile);
+        const hasConflict = srcFile && tgtFile && (conflictFileMap.has(srcFile) || conflictFileMap.has(tgtFile));
+
+        let color = MONO.edge;
+        let width = 0.3;
+        if (hasConflict) { color = SEV_CLR[conflictFileMap.get(srcFile!) ?? conflictFileMap.get(tgtFile!) ?? 'low'] + '40'; width = 0.8; }
+        else if (bothInPR) { color = ACTIVITY.prEdge; width = 0.6; }
+
+        return {
+          source: String(r.source), target: String(r.target),
+          color, width, _type: r.type,
+        };
+      });
+
+    // Directory clustering
+    const dirMap = new Map<string, { x: number; y: number }>();
+    const dirs = [...new Set(codeData.nodes.map(s => {
+      const parts = s.filePath.split('/');
+      return parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
+    }))];
+    const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+    dirs.forEach((d, i) => {
+      const r = 200 + Math.sqrt(i) * 120;
+      const theta = i * goldenAngle;
+      dirMap.set(d, { x: r * Math.cos(theta), y: r * Math.sin(theta) });
+    });
 
     async function create() {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const lib: any = is3D ? (await import('3d-force-graph')).default : (await import('force-graph')).default;
+      const lib: any = (await import('force-graph')).default;
       if (dead) return;
-
       el.innerHTML = '';
 
       const g = lib()(el)
@@ -117,38 +201,38 @@ export default function AtlasGraph({ repo }: { repo: string }) {
         .backgroundColor('#0a0a0a')
         .width(el.clientWidth)
         .height(el.clientHeight)
-        .nodeRelSize(is3D ? 6 : 6)
+        .nodeRelSize(6)
         .nodeVal((n: GNode) => n.val)
         .nodeColor((n: GNode) => {
           if (hlNodes.current.size === 0) return n.color;
-          return hlNodes.current.has(n.id) ? n.color : '#1a1a1a';
+          return hlNodes.current.has(n.id) ? n.color : MONO.nodeDim;
         })
         .nodeLabel((n: GNode) => {
-          const sev = n._atlas.conflict_severity
-            ? ` <span style="color:${SEV_CLR[n._atlas.conflict_severity]};font-weight:bold">${n._atlas.conflict_severity.toUpperCase()}</span>` : '';
-          return `<div style="font-family:JetBrains Mono,monospace;font-size:13px;color:#e4e4e7;background:#18181b;padding:6px 10px;border-radius:6px;border:1px solid #333;line-height:1.6">
-            <b>${n.name}</b>${sev}<br>
-            <span style="color:#71717a;font-size:11px">${n.id}</span><br>
-            <span style="color:#06b6d4;font-size:11px">${n._atlas.active_prs} PRs · +${n._atlas.churn} lines</span>
-            <span style="color:#52525b;font-size:11px"> · ${n._atlas.authors.map(a => '@' + a).join(', ')}</span>
+          const prTag = n._prActive
+            ? `<span style="color:${n._conflictSev ? SEV_CLR[n._conflictSev] : '#22d3ee'};font-weight:bold">${n._conflictSev ? n._conflictSev.toUpperCase() + ' CONFLICT' : 'ACTIVE PR'}</span><br>`
+            : '';
+          const authors = n._prAuthors.length > 0 ? `<span style="color:#06b6d4;font-size:10px">${n._prAuthors.map(a => '@' + a).join(', ')}</span><br>` : '';
+          return `<div style="font-family:JetBrains Mono,monospace;font-size:12px;color:#d4d4d8;background:#18181b;padding:6px 10px;border-radius:6px;border:1px solid ${n._conflictSev ? SEV_CLR[n._conflictSev] : n._prActive ? '#164e63' : '#333'};line-height:1.6">
+            ${prTag}<b>${n.name}</b> <span style="color:#52525b;font-size:10px">${n._kind}</span><br>
+            <span style="color:#3f3f46;font-size:10px">${n._file}</span><br>
+            ${authors}<span style="color:#52525b;font-size:10px">${n._conn} connections</span>
           </div>`;
         })
         .linkColor((l: GLink) => {
-          if (hlLinks.current.size > 0) return hlLinks.current.has(l) ? '#d4d4d8' : '#1a1a1a';
+          if (hlLinks.current.size > 0) return hlLinks.current.has(l) ? '#52525b' : MONO.edgeDim;
           if (hlNodes.current.size > 0) {
             const s = typeof l.source === 'string' ? l.source : (l.source as GNode).id;
             const t = typeof l.target === 'string' ? l.target : (l.target as GNode).id;
-            return (hlNodes.current.has(s) && hlNodes.current.has(t)) ? l.color : '#1a1a1a';
+            return (hlNodes.current.has(s) && hlNodes.current.has(t)) ? '#52525b' : MONO.edgeDim;
           }
           return l.color;
         })
-        .linkWidth((l: GLink) => hlLinks.current.has(l) ? 3 : l.width)
-        .linkDirectionalParticles((l: GLink) => hlLinks.current.has(l) ? 4 : 0)
-        .linkDirectionalParticleSpeed(0.006)
-        .linkDirectionalParticleWidth(3)
-        .linkDirectionalParticleColor(() => '#06b6d4')
+        .linkWidth((l: GLink) => hlLinks.current.has(l) ? 2 : l.width)
+        .linkDirectionalParticles((l: GLink) => hlLinks.current.has(l) ? 3 : 0)
+        .linkDirectionalParticleSpeed(0.005)
+        .linkDirectionalParticleWidth(2)
+        .linkDirectionalParticleColor(() => '#22d3ee')
         .onNodeHover((node: GNode | null) => {
-          if (activeFilter) return;
           hlNodes.current.clear(); hlLinks.current.clear();
           if (node) {
             hlNodes.current.add(node.id);
@@ -160,39 +244,71 @@ export default function AtlasGraph({ repo }: { repo: string }) {
             });
           }
           el.style.cursor = node ? 'grab' : 'default';
-          // Force 3D to re-evaluate color/width functions
           g.nodeColor(g.nodeColor());
           g.linkColor(g.linkColor());
           g.linkWidth(g.linkWidth());
           g.linkDirectionalParticles(g.linkDirectionalParticles());
         })
-        .onNodeClick((n: GNode) => setInspectedFile(prev => prev === n.id ? null : n.id))
-        .onNodeDragEnd((n: GNode) => { n.fx = n.x; n.fy = n.y; if (is3D) n.fz = n.z; })
-        .onBackgroundClick(() => { setInspectedFile(null); if (activeFilter) { setActiveFilter(null); hlNodes.current.clear(); hlLinks.current.clear(); } });
+        .onNodeClick((n: GNode) => setInspectedFile(prev => prev === n._file ? null : n._file))
+        .onNodeDragEnd((n: GNode) => { n.fx = n.x; n.fy = n.y; })
+        .onBackgroundClick(() => setInspectedFile(null));
 
-      // 2D labels
-      if (!is3D) {
-        g.nodeCanvasObjectMode(() => 'after')
-          .nodeCanvasObject((node: GNode, ctx: CanvasRenderingContext2D, globalScale: number) => {
-            const fontSize = 12 / globalScale;
-            ctx.font = `${fontSize}px JetBrains Mono, monospace`;
-            ctx.textAlign = 'left';
-            ctx.textBaseline = 'middle';
-            const dimmed = hlNodes.current.size > 0 && !hlNodes.current.has(node.id);
-            ctx.fillStyle = dimmed ? '#333' : '#e4e4e7';
-            const r = Math.sqrt(node.val) * 6;
-            ctx.fillText(node.name, (node.x ?? 0) + r + 2, node.y ?? 0);
-            if (node._atlas.conflict_severity && !dimmed) {
-              const tw = ctx.measureText(node.name).width;
-              ctx.fillStyle = SEV_CLR[node._atlas.conflict_severity] ?? '#aaa';
-              ctx.font = `bold ${fontSize * 0.75}px JetBrains Mono, monospace`;
-              ctx.fillText(node._atlas.conflict_severity.toUpperCase(), (node.x ?? 0) + r + tw + 5, node.y ?? 0);
-            }
-          });
-      }
+      // Labels + glow in a single canvas pass
+      g.nodeCanvasObjectMode(() => 'after')
+        .nodeCanvasObject((node: GNode, ctx: CanvasRenderingContext2D, globalScale: number) => {
+          const x = node.x ?? 0;
+          const y = node.y ?? 0;
+          const r = Math.sqrt(node.val) * 6;
 
-      // Forces
+          // Glow for active/conflict nodes
+          if (node._prActive || node._conflictSev) {
+            const glowColor = node._conflictSev ? (SEV_GLOW[node._conflictSev] ?? '#71717a') : ACTIVITY.prGlow;
+            const gradient = ctx.createRadialGradient(x, y, r, x, y, r * 3);
+            gradient.addColorStop(0, glowColor + '30');
+            gradient.addColorStop(1, glowColor + '00');
+            ctx.beginPath();
+            ctx.arc(x, y, r * 3, 0, Math.PI * 2);
+            ctx.fillStyle = gradient;
+            ctx.fill();
+          }
+
+          // Labels — only when zoomed in or hovered
+          if (globalScale < 3 && hlNodes.current.size === 0) return;
+          if (globalScale < 3 && !hlNodes.current.has(node.id)) return;
+          const dimmed = hlNodes.current.size > 0 && !hlNodes.current.has(node.id);
+          if (dimmed) return;
+
+          const fontSize = 11 / globalScale;
+          ctx.font = `${fontSize}px JetBrains Mono, monospace`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+
+          if (node._conflictSev) {
+            ctx.fillStyle = SEV_CLR[node._conflictSev] ?? '#aaa';
+            ctx.font = `bold ${fontSize}px JetBrains Mono, monospace`;
+          } else if (node._prActive) {
+            ctx.fillStyle = '#a5f3fc';
+          } else {
+            ctx.fillStyle = MONO.label;
+          }
+          ctx.fillText(node.name, x + r + 2, y);
+        });
+
+      // Cluster force
       if (g.d3Force) {
+        // Custom cluster force — pushes nodes toward their directory centroid
+        g.d3Force('cluster', (alpha: number) => {
+          const str = 0.15 * alpha;
+          for (const n of gNodes) {
+            const parts = (n._file ?? '').split('/');
+            const dir = parts.length > 1 ? parts.slice(0, -1).join('/') : '.';
+            const center = dirMap.get(dir);
+            if (!center || n.x == null || n.y == null) continue;
+            (n as any).vx += (center.x - n.x) * str;
+            (n as any).vy += (center.y - n.y) * str;
+          }
+        });
+
         const ch = g.d3Force('charge');
         if (ch) ch.strength(-(30 + repelForce * 3));
         const lk = g.d3Force('link');
@@ -200,50 +316,6 @@ export default function AtlasGraph({ repo }: { repo: string }) {
       }
 
       graphRef.current = g;
-
-      // 3D overlay labels
-      if (is3D) {
-        const T = await import('three');
-        if (dead) return;
-        const overlay = document.createElement('div');
-        overlay.style.cssText = 'position:absolute;inset:0;pointer-events:none;overflow:hidden';
-        el.appendChild(overlay);
-
-        const labelEls: HTMLDivElement[] = [];
-        for (const n of gNodes) {
-          const lbl = document.createElement('div');
-          lbl.style.cssText = "position:absolute;font-family:'JetBrains Mono',monospace;font-size:11px;color:#d4d4d8;white-space:nowrap;pointer-events:none;will-change:transform,opacity";
-          let html = n.name;
-          if (n._atlas.conflict_severity) html += ` <span style="color:${SEV_CLR[n._atlas.conflict_severity]};font-weight:bold;font-size:9px">${n._atlas.conflict_severity.toUpperCase()}</span>`;
-          lbl.innerHTML = html;
-          overlay.appendChild(lbl);
-          labelEls.push(lbl);
-        }
-
-        const vec = new T.Vector3();
-        let lRaf = 0;
-        function updateLabels() {
-          lRaf = requestAnimationFrame(updateLabels);
-          const cam = g.camera?.();
-          if (!cam) return;
-          const w = el.clientWidth, h = el.clientHeight;
-          for (let i = 0; i < gNodes.length; i++) {
-            const n = gNodes[i];
-            if (n.x == null) { labelEls[i].style.opacity = '0'; continue; }
-            vec.set(n.x, n.y ?? 0, n.z ?? 0).project(cam);
-            if (vec.z > 1) { labelEls[i].style.opacity = '0'; continue; }
-            const sx = (vec.x * 0.5 + 0.5) * w, sy = (-vec.y * 0.5 + 0.5) * h;
-            if (sx < -50 || sx > w + 50 || sy < -20 || sy > h + 20) { labelEls[i].style.opacity = '0'; continue; }
-            const r = Math.sqrt(n.val) * 6;
-            const dimmed = hlNodes.current.size > 0 && !hlNodes.current.has(n.id);
-            labelEls[i].style.transform = `translate(${sx + r + 4}px,${sy - 7}px)`;
-            labelEls[i].style.opacity = dimmed ? '0.15' : '0.9';
-          }
-        }
-        updateLabels();
-        const origD = g._destructor;
-        g._destructor = () => { cancelAnimationFrame(lRaf); overlay.remove(); origD?.(); };
-      }
 
       const ro = new ResizeObserver(() => { if (!dead) g.width(el.clientWidth).height(el.clientHeight); });
       ro.observe(el);
@@ -258,9 +330,9 @@ export default function AtlasGraph({ repo }: { repo: string }) {
       if (graphRef.current?._destructor) graphRef.current._destructor();
       graphRef.current = null; el.innerHTML = '';
     };
-  }, [graphData, mode]);
+  }, [codeData, overlay]);
 
-  // ── Update forces on slider ──
+  // Update forces on slider change
   useEffect(() => {
     const g = graphRef.current;
     if (!g?.d3Force) return;
@@ -269,25 +341,16 @@ export default function AtlasGraph({ repo }: { repo: string }) {
     if (g.d3ReheatSimulation) g.d3ReheatSimulation();
   }, [repelForce, linkDist]);
 
-  // ── Unique conflicts for the filter panel ──
-  const uniqueConflicts: Array<{ source: string; target: string; severity: string; files: string[] }> = [];
-  if (graphData) {
-    const seen = new Set<string>();
-    for (const e of graphData.edges) {
-      if (e.type !== 'conflict') continue;
-      const key = [e.source, e.target].sort().join('|');
-      if (seen.has(key)) continue;
-      seen.add(key);
-      uniqueConflicts.push({ source: e.source, target: e.target, severity: e.severity ?? 'low', files: [e.source, e.target] });
-    }
-    uniqueConflicts.sort((a, b) => (SEV_ORDER[a.severity] ?? 9) - (SEV_ORDER[b.severity] ?? 9));
-  }
+  // Stats
+  const prFileCount = overlay?.pr_files ? new Set(overlay.pr_files.map(f => f.file_path)).size : 0;
+  const conflictCount = overlay?.conflicts?.length ?? 0;
+  const symbolCount = codeData?.nodes?.length ?? 0;
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#0a0a0a]">
       <div ref={containerRef} className="absolute inset-0" />
 
-      {!graphData && (
+      {!codeData && (
         <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#0a0a0a]">
           <div className="flex flex-col items-center gap-3">
             <div className="size-6 animate-spin rounded-full border-2 border-cyan-500 border-t-transparent" />
@@ -298,12 +361,39 @@ export default function AtlasGraph({ repo }: { repo: string }) {
 
       {/* Top bar */}
       <div className="absolute left-3 top-3 z-10 flex items-center gap-2">
-        <div className="flex overflow-hidden rounded border border-zinc-800 bg-zinc-950/90 backdrop-blur-sm">
-          <button onClick={() => setMode('2d')} className={cn('px-2.5 py-1 font-mono text-[10px]', mode === '2d' ? 'bg-zinc-800 text-zinc-200' : 'text-zinc-500 hover:text-zinc-300')}>2D</button>
-          <button onClick={() => setMode('3d')} className={cn('px-2.5 py-1 font-mono text-[10px]', mode === '3d' ? 'bg-zinc-800 text-zinc-200' : 'text-zinc-500 hover:text-zinc-300')}>3D</button>
-        </div>
         <button onClick={() => setShowSettings(s => !s)} className={cn('rounded border border-zinc-800 bg-zinc-950/90 px-2 py-1 font-mono text-[10px] backdrop-blur-sm', showSettings ? 'bg-zinc-800 text-zinc-200' : 'text-zinc-500 hover:text-zinc-300')}>settings</button>
-        {graphData && <span className="font-mono text-[10px] text-zinc-600">{graphData.meta.total_files} files · {graphData.edges.length} links</span>}
+        <span className="font-mono text-[10px] text-zinc-600">
+          {symbolCount} symbols
+          {prFileCount > 0 && <> · <span className="text-cyan-600">{prFileCount} files in PRs</span></>}
+          {conflictCount > 0 && <> · <span className="text-red-600">{conflictCount} conflicts</span></>}
+        </span>
+      </div>
+
+      {/* Legend */}
+      <div className="absolute right-3 top-3 z-10 rounded-lg border border-zinc-800 bg-zinc-950/95 px-3 py-2.5 backdrop-blur-sm">
+        <p className="mb-2 font-mono text-[9px] font-semibold uppercase tracking-widest text-zinc-600">Legend</p>
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-2">
+            <span className="size-2.5 rounded-full bg-zinc-700" />
+            <span className="font-mono text-[10px] text-zinc-500">Untouched</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="size-2.5 rounded-full bg-cyan-400" />
+            <span className="font-mono text-[10px] text-cyan-400/80">Active PR</span>
+          </div>
+          {conflictCount > 0 && (
+            <>
+              <div className="flex items-center gap-2">
+                <span className="size-2.5 rounded-full bg-red-500" />
+                <span className="font-mono text-[10px] text-red-400/80">Critical conflict</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="size-2.5 rounded-full bg-orange-500" />
+                <span className="font-mono text-[10px] text-orange-400/80">High conflict</span>
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Settings */}
@@ -320,55 +410,12 @@ export default function AtlasGraph({ repo }: { repo: string }) {
         </div>
       )}
 
-      {/* ── Conflict filter panel (right side) ── */}
-      {graphData && uniqueConflicts.length > 0 && (
-        <div className="absolute right-3 top-3 z-10 w-64 rounded-lg border border-zinc-800 bg-zinc-950/95 backdrop-blur-sm">
-          <div className="flex items-center justify-between border-b border-zinc-800/50 px-3 py-2">
-            <span className="font-mono text-[10px] font-semibold uppercase tracking-widest text-zinc-500">Conflicts</span>
-            <button
-              onClick={() => applyFilter(activeFilter === 'all' ? null : 'all')}
-              className={cn('rounded px-2 py-0.5 font-mono text-[10px] transition-colors',
-                activeFilter === 'all' ? 'bg-orange-500/20 text-orange-400' : 'text-zinc-500 hover:text-zinc-300')}
-            >{activeFilter === 'all' ? 'clear' : 'show all'}</button>
-          </div>
-          <div className="max-h-64 overflow-y-auto p-1.5">
-            {uniqueConflicts.map((c, i) => {
-              const isActive = activeFilter === c.severity || activeFilter === 'all';
-              return (
-                <button
-                  key={i}
-                  onClick={() => {
-                    if (activeFilter === c.severity) { applyFilter(null); return; }
-                    hlNodes.current.clear(); hlLinks.current.clear();
-                    hlNodes.current.add(c.source); hlNodes.current.add(c.target);
-                    setActiveFilter(c.severity);
-                    graphRef.current?.nodeColor?.(graphRef.current.nodeColor());
-                    graphRef.current?.linkColor?.(graphRef.current.linkColor());
-                  }}
-                  className={cn('flex w-full items-center gap-2 rounded px-2 py-1.5 text-left transition-colors',
-                    isActive ? 'bg-zinc-800/80' : 'hover:bg-zinc-900')}
-                >
-                  <span className={cn('inline-block size-2 rounded-full flex-shrink-0',
-                    c.severity === 'critical' ? 'bg-red-500' : c.severity === 'high' ? 'bg-orange-500' : c.severity === 'medium' ? 'bg-yellow-500' : 'bg-zinc-500')} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1">
-                      <span className="font-mono text-[10px] font-bold" style={{ color: SEV_CLR[c.severity] }}>{c.severity.toUpperCase()}</span>
-                    </div>
-                    <p className="truncate font-mono text-[9px] text-zinc-500">{shortName(c.source)} ↔ {shortName(c.target)}</p>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
       {/* Bottom hint */}
       <div className="absolute bottom-3 left-3 z-10 rounded border border-zinc-800/50 bg-zinc-950/80 px-2 py-1.5 font-mono text-[10px] text-zinc-600 backdrop-blur-sm">
-        hover: highlight · click: details · drag: pin · bg click: clear filter
+        hover: highlight · click: inspect · drag: pin
       </div>
 
-      {/* 4-Card Inspector Layout */}
+      {/* File Inspector */}
       {inspectedFile && (
         <FileInspectorLayout
           fileId={inspectedFile}
@@ -379,14 +426,10 @@ export default function AtlasGraph({ repo }: { repo: string }) {
             const g = graphRef.current;
             if (g) {
               const { nodes } = g.graphData();
-              const target = nodes.find((n: GNode) => n.id === targetFile);
-              if (target) {
-                if (mode === '3d' && g.cameraPosition) {
-                  g.cameraPosition({ x: (target.x ?? 0) + 80, y: target.y ?? 0, z: (target.z ?? 0) + 80 }, target, 800);
-                } else if (g.centerAt && g.zoom) {
-                  g.centerAt(target.x ?? 0, target.y ?? 0, 600);
-                  g.zoom(3, 600);
-                }
+              const target = nodes.find((n: GNode) => n._file === targetFile);
+              if (target && g.centerAt && g.zoom) {
+                g.centerAt(target.x ?? 0, target.y ?? 0, 600);
+                g.zoom(3, 600);
               }
             }
           }}

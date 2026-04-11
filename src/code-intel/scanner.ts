@@ -57,8 +57,9 @@ function loadGitignorePatterns(repoPath: string): Set<string> {
   return patterns;
 }
 
-function shouldSkipDir(name: string, _gitignore: Set<string>): boolean {
+function shouldSkipDir(name: string, gitignore: Set<string>): boolean {
   if (ALWAYS_SKIP.has(name)) return true;
+  if (gitignore.has(name)) return true;
   return false;
 }
 

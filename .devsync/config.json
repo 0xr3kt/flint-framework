@@ -1,1 +1,10 @@
-{"repo":"acme-corp/platform"}
+{
+  "repo": "Takezo49/dev-sync",
+  "owner": "Takezo49",
+  "name": "dev-sync",
+  "base_branch": "main",
+  "workflow": "auto",
+  "stale_pr_days": 21,
+  "team_members": [],
+  "context_refresh_interval": 600
+}

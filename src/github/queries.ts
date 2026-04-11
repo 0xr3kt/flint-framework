@@ -51,7 +51,6 @@ export const OPEN_PRS_QUERY = `
               path
               additions
               deletions
-              patch
             }
           }
         }

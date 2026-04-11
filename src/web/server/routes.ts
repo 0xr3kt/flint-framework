@@ -136,6 +136,59 @@ export function registerRoutes(app: Express, repo: string): void {
     }
   });
 
+  // GET /api/atlas/overlay?repo= — PR files + conflicts for atlas overlay
+  app.get('/api/atlas/overlay', (req: Request, res: Response) => {
+    const r = (req.query.repo as string) || repo;
+    try {
+      const db = getDb();
+
+      // Get files touched by active PRs
+      const prFiles = db.prepare(`
+        SELECT f.file_path, f.pr_number, f.author_login, f.branch,
+               f.additions, f.deletions
+        FROM file_touch_index f
+        JOIN pull_requests p ON p.repo = f.repo AND p.pr_number = f.pr_number
+        WHERE f.repo = ? AND p.state = 'open' AND p.is_stale = 0
+      `).all(r) as Array<{
+        file_path: string; pr_number: number; author_login: string;
+        branch: string; additions: number; deletions: number;
+      }>;
+
+      // Get conflicts with file info
+      const conflicts = db.prepare(`
+        SELECT shared_files, severity, branch_a, branch_b, author_a, author_b
+        FROM conflict_alerts
+        WHERE repo = ? AND acknowledged_at IS NULL
+      `).all(r) as Array<{
+        shared_files: string; severity: string;
+        branch_a: string; branch_b: string; author_a: string; author_b: string;
+      }>;
+
+      // Expand conflicts to per-file entries
+      const conflictFiles: Array<{
+        file_path: string; severity: string;
+        branch_a: string; branch_b: string; author_a: string; author_b: string;
+      }> = [];
+      for (const c of conflicts) {
+        let files: string[] = [];
+        try { files = JSON.parse(c.shared_files); } catch {}
+        for (const f of files) {
+          conflictFiles.push({
+            file_path: f, severity: c.severity,
+            branch_a: c.branch_a, branch_b: c.branch_b,
+            author_a: c.author_a, author_b: c.author_b,
+          });
+        }
+      }
+
+      const totalPrs = new Set(prFiles.map(f => f.pr_number)).size;
+
+      res.json({ pr_files: prFiles, conflicts: conflictFiles, total_prs: totalPrs });
+    } catch (err) {
+      res.json({ pr_files: [], conflicts: [], total_prs: 0 });
+    }
+  });
+
   // GET /api/atlas/node-detail?repo=&file=
   app.get('/api/atlas/node-detail', (req: Request, res: Response) => {
     const r = (req.query.repo as string) || repo;

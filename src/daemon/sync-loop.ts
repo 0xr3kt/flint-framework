@@ -207,7 +207,7 @@ export async function syncRepo(repo: string): Promise<{
     if (gpr.files.nodes.length > 0) {
       clearBranchFiles(db, repo, gpr.headRefName);
       const touches: FileTouchEntry[] = gpr.files.nodes.map((f) => {
-        const lineRanges = parseLineRanges(f.patch);
+        const lineRanges = parseLineRanges(f.patch ?? null);
         return {
           file_path: f.path,
           repo,
