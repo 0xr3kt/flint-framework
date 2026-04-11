@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/TypeScript-5.x-3178C6?style=flat-square&logo=typescript&logoColor=white" />
-  <img src="https://img.shields.io/badge/Node.js-22+-339933?style=flat-square&logo=nodedotjs&logoColor=white" />
-  <img src="https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square&logo=sqlite&logoColor=white" />
-  <img src="https://img.shields.io/badge/MCP-Compatible-cyan?style=flat-square" />
-  <img src="https://img.shields.io/badge/License-MIT-yellow?style=flat-square" />
+  <img src="https://img.shields.io/badge/TypeScript-5.x-white?style=flat-square&logo=typescript&logoColor=black&color=white&labelColor=black" />
+  <img src="https://img.shields.io/badge/Node.js-22+-white?style=flat-square&logo=nodedotjs&logoColor=black&color=white&labelColor=black" />
+  <img src="https://img.shields.io/badge/SQLite-WAL-white?style=flat-square&logo=sqlite&logoColor=black&color=white&labelColor=black" />
+  <img src="https://img.shields.io/badge/MCP-Compatible-white?style=flat-square&color=white&labelColor=black" />
+  <img src="https://img.shields.io/badge/License-MIT-white?style=flat-square&color=white&labelColor=black" />
 </p>
 
 <h1 align="center">DevSync</h1>
