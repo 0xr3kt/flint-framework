@@ -5,15 +5,18 @@ import { useDaemon } from './hooks/useDaemon.js';
 import { sendToDaemon } from '../mcp/daemon-client.js';
 import { readDecisions } from '../decisions/reader.js';
 import type { ConflictAlert, PullRequest } from '../types.js';
-import type { HotZone } from './hooks/useDaemon.js';
+import type { HotZone, Decision, ActivityData, GitCommit, GitBranch } from './hooks/useDaemon.js';
 
-type Tab = 'overview' | 'conflicts' | 'who' | 'before';
+type Tab = 'team' | 'conflicts' | 'hotzones' | 'decisions' | 'context' | 'activity' | 'before';
 
-const TABS: { id: Tab; label: string }[] = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'conflicts', label: 'Conflicts' },
-  { id: 'who', label: 'Who' },
-  { id: 'before', label: 'Before' },
+const TABS: { id: Tab; label: string; key: string }[] = [
+  { id: 'team',      label: 'Team',    key: '1' },
+  { id: 'conflicts', label: 'Conflicts', key: '2' },
+  { id: 'hotzones',  label: 'HotZones', key: '3' },
+  { id: 'decisions', label: 'Decide',  key: '4' },
+  { id: 'context',   label: 'Context', key: '5' },
+  { id: 'activity',  label: 'Activity', key: '6' },
+  { id: 'before',    label: 'Before',  key: '7' },
 ];
 
 interface AppProps { repo: string }
@@ -27,16 +30,16 @@ function fmtAge(seconds: number): string {
   return `${Math.floor(seconds / 86400)}d ago`;
 }
 
-function bar(count: number, max: number, width = 8): string {
+function bar(count: number, max: number, width = 12): string {
   const filled = Math.max(1, Math.round((count / max) * width));
   return '█'.repeat(filled) + '░'.repeat(width - filled);
 }
 
 const SEV: Record<string, { color: string; dot: string }> = {
-  critical: { color: 'red',         dot: '🔴' },
-  high:     { color: 'yellow',      dot: '🟠' },
-  medium:   { color: 'yellowBright',dot: '🟡' },
-  low:      { color: 'gray',        dot: '🟢' },
+  critical: { color: 'red',         dot: '●' },
+  high:     { color: 'yellow',      dot: '●' },
+  medium:   { color: 'yellowBright',dot: '●' },
+  low:      { color: 'gray',        dot: '●' },
 };
 
 function parseFiles(raw: string | string[]): string[] {
@@ -44,58 +47,38 @@ function parseFiles(raw: string | string[]): string[] {
   try { return JSON.parse(raw) as string[]; } catch { return []; }
 }
 
-// ── Tab 1: Overview ───────────────────────────────────────────────────────────
+function fmtScore(score: number): string {
+  if (score >= 0.8) return 'active';
+  if (score >= 0.4) return 'slowing';
+  return 'stale';
+}
 
-function Overview({
-  prs, conflicts, hotmap, currentBranch,
+function scoreColor(score: number): string {
+  if (score >= 0.8) return 'green';
+  if (score >= 0.4) return 'yellow';
+  return 'gray';
+}
+
+// ── Tab 1: Team ──────────────────────────────────────────────────────────────
+
+function TeamTab({
+  prs, conflicts, currentBranch,
 }: {
   prs: PullRequest[];
   conflicts: ConflictAlert[];
-  hotmap: HotZone[];
   currentBranch: string | null;
 }) {
-  const sevOrder: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
-  const mine = currentBranch
-    ? conflicts.filter(c => c.branch_a === currentBranch || c.branch_b === currentBranch)
-    : [];
-  const others = conflicts.filter(c => !mine.includes(c));
-  const allConflicts = [...mine, ...others].sort((a,b) => sevOrder[a.severity]! - sevOrder[b.severity]!);
-
   const myPr = prs.find(p => p.head_branch === currentBranch);
   const conflictedBranches = new Set(conflicts.flatMap(c => [c.branch_a, c.branch_b]));
-  const otherPrs = prs.filter(p => p.head_branch !== currentBranch);
-  const activePrs = otherPrs.filter(p => !p.is_stale);
-  const stalePrs  = otherPrs.filter(p => !!p.is_stale);
-  const maxPrs = hotmap[0]?.pr_count ?? 1;
+  const activePrs = prs.filter(p => !p.is_stale);
+  const stalePrs = prs.filter(p => !!p.is_stale);
+  const myConflicts = currentBranch
+    ? conflicts.filter(c => c.branch_a === currentBranch || c.branch_b === currentBranch)
+    : [];
 
   return (
     <Box flexDirection="column" paddingY={1}>
-
-      {/* ALERTS — only if conflicts exist */}
-      {allConflicts.length > 0 && (
-        <Box flexDirection="column" marginBottom={1}>
-          <Text bold color="red">⚠  ALERTS  ({allConflicts.length})</Text>
-          {allConflicts.slice(0, 4).map(c => {
-            const isMine = c.branch_a === currentBranch || c.branch_b === currentBranch;
-            const opponent = isMine ? (c.branch_a === currentBranch ? c.author_b : c.author_a) : null;
-            const files = parseFiles(c.shared_files as unknown as string);
-            const dirs = [...new Set(files.map(f => f.split('/').slice(0,2).join('/')))];
-            const summary = dirs.slice(0,2).join(', ') + (dirs.length > 2 ? ` +${dirs.length-2}` : '');
-            return (
-              <Box key={c.id} gap={2} paddingLeft={2}>
-                <Text bold color={SEV[c.severity]?.color}>{c.severity.toUpperCase().padEnd(8)}</Text>
-                {isMine
-                  ? <Text><Text bold color="cyan">you</Text><Text color="gray"> ↔ @{opponent}  </Text><Text color="gray" dimColor>{summary}</Text></Text>
-                  : <Text><Text color="white">@{c.author_a}</Text><Text color="gray"> ↔ @{c.author_b}  </Text><Text color="gray" dimColor>{summary}</Text></Text>
-                }
-              </Box>
-            );
-          })}
-          {allConflicts.length > 4 && <Box paddingLeft={2}><Text color="gray" dimColor>…+{allConflicts.length-4} more</Text></Box>}
-        </Box>
-      )}
-
-      {/* YOU */}
+      {/* Your branch */}
       {currentBranch && currentBranch !== 'HEAD' && (
         <Box flexDirection="column" marginBottom={1}>
           <Box gap={2}>
@@ -104,15 +87,13 @@ function Overview({
             {myPr ? <Text color="gray">PR #{myPr.pr_number}</Text> : <Text color="gray" dimColor>no PR yet</Text>}
           </Box>
           <Box paddingLeft={4}>
-            {mine.length === 0
+            {myConflicts.length === 0
               ? <Text color="green">✓ No conflicts</Text>
-              : mine.map(c => {
+              : myConflicts.map(c => {
                   const opp = c.branch_a === currentBranch ? c.author_b : c.author_a;
-                  const oppPr = c.branch_a === currentBranch ? c.pr_number_b : c.pr_number_a;
-                  const files = parseFiles(c.shared_files as unknown as string);
                   return (
                     <Text key={c.id} color={SEV[c.severity]?.color ?? 'yellow'}>
-                      ⚠ {c.severity} — @{opp} PR#{oppPr}  {files.slice(0,2).join(', ')}{files.length>2?` +${files.length-2}`:''}
+                      ⚠ {c.severity} conflict with @{opp}
                     </Text>
                   );
                 })
@@ -121,61 +102,47 @@ function Overview({
         </Box>
       )}
 
-      {/* TEAM */}
+      {/* Active PRs */}
       <Box flexDirection="column" marginBottom={1}>
-        <Text bold color="white">TEAM  <Text color="gray" dimColor>{activePrs.length} active{stalePrs.length > 0 ? `, ${stalePrs.length} stale` : ''}</Text></Text>
+        <Text bold>Active PRs ({activePrs.length})</Text>
         {activePrs.length === 0 && <Box paddingLeft={2}><Text color="gray" dimColor>No active PRs</Text></Box>}
         {activePrs.map(pr => {
           const hasConflict = conflictedBranches.has(pr.head_branch);
           const age = pr.last_commit_at ? fmtAge(Math.floor(Date.now()/1000) - pr.last_commit_at) : '?';
-          const branch = pr.head_branch.length > 32 ? pr.head_branch.slice(0,30)+'…' : pr.head_branch;
+          const branch = pr.head_branch.length > 30 ? pr.head_branch.slice(0,28)+'…' : pr.head_branch;
           return (
-            <Box key={pr.pr_number} gap={2} paddingLeft={1}>
+            <Box key={pr.pr_number} gap={1} paddingLeft={1}>
               <Text color={hasConflict ? 'red' : 'green'}>{hasConflict ? '⚠' : '·'}</Text>
-              <Text bold color="cyan">@{pr.author_login}</Text>
-              <Text color="white">{branch}</Text>
-              <Text color="gray">#{pr.pr_number}</Text>
+              <Text color="gray">#{String(pr.pr_number).padEnd(5)}</Text>
+              <Text bold color="cyan">@{pr.author_login.padEnd(14)}</Text>
+              <Text color={scoreColor(pr.activity_score)}>{fmtScore(pr.activity_score).padEnd(8)}</Text>
+              <Text>{branch.padEnd(32)}</Text>
               <Text color="gray" dimColor>{age}</Text>
             </Box>
           );
         })}
-        {stalePrs.length > 0 && (
-          <>
-            <Box paddingLeft={1}><Text color="gray" dimColor>── stale ──</Text></Box>
-            {stalePrs.slice(0,2).map(pr => {
-              const age = pr.last_commit_at ? fmtAge(Math.floor(Date.now()/1000) - pr.last_commit_at) : '?';
-              return (
-                <Box key={pr.pr_number} gap={2} paddingLeft={1}>
-                  <Text color="gray" dimColor>· @{pr.author_login}  {pr.head_branch.slice(0,28)}  #{pr.pr_number}  {age}</Text>
-                </Box>
-              );
-            })}
-            {stalePrs.length > 2 && <Box paddingLeft={2}><Text color="gray" dimColor>…+{stalePrs.length-2} more</Text></Box>}
-          </>
-        )}
       </Box>
 
-      {/* HOT ZONES */}
-      {hotmap.length > 0 && (
+      {/* Stale PRs */}
+      {stalePrs.length > 0 && (
         <Box flexDirection="column">
-          <Text bold color="white">HOT ZONES</Text>
-          {hotmap.map(z => (
-            <Box key={z.dir} gap={2} paddingLeft={1}>
-              <Text color="gray">{z.dir.padEnd(26)}</Text>
-              <Text color={z.conflict_severity ? (SEV[z.conflict_severity]?.color ?? 'gray') : 'green'}>
-                {bar(z.pr_count, maxPrs)}
-              </Text>
-              <Text color="gray" dimColor>{z.pr_count} PR{z.pr_count!==1?'s':''}</Text>
-              <Text>{z.conflict_severity ? SEV[z.conflict_severity]?.dot ?? '🟢' : '🟢'}</Text>
-            </Box>
-          ))}
+          <Text color="gray">Stale ({stalePrs.length})</Text>
+          {stalePrs.slice(0, 5).map(pr => {
+            const age = pr.last_commit_at ? fmtAge(Math.floor(Date.now()/1000) - pr.last_commit_at) : '?';
+            return (
+              <Box key={pr.pr_number} gap={1} paddingLeft={1}>
+                <Text color="gray" dimColor>·  #{String(pr.pr_number).padEnd(5)} @{pr.author_login.padEnd(14)} {pr.head_branch.slice(0,28).padEnd(32)} {age}</Text>
+              </Box>
+            );
+          })}
+          {stalePrs.length > 5 && <Box paddingLeft={2}><Text color="gray" dimColor>…+{stalePrs.length-5} more</Text></Box>}
         </Box>
       )}
     </Box>
   );
 }
 
-// ── Tab 2: Conflicts ──────────────────────────────────────────────────────────
+// ── Tab 2: Conflicts ─────────────────────────────────────────────────────────
 
 function ConflictsTab({ conflicts, currentBranch }: { conflicts: ConflictAlert[]; currentBranch: string | null }) {
   if (conflicts.length === 0) {
@@ -192,7 +159,7 @@ function ConflictsTab({ conflicts, currentBranch }: { conflicts: ConflictAlert[]
 
   return (
     <Box flexDirection="column" paddingY={1}>
-      <Text bold color="white">{conflicts.length} conflict{conflicts.length!==1?'s':''} detected</Text>
+      <Text bold>{conflicts.length} conflict{conflicts.length!==1?'s':''} detected</Text>
       <Text> </Text>
       {sorted.map(c => {
         const isMine = c.branch_a === currentBranch || c.branch_b === currentBranch;
@@ -202,8 +169,8 @@ function ConflictsTab({ conflicts, currentBranch }: { conflicts: ConflictAlert[]
             <Box gap={2}>
               <Text bold color={SEV[c.severity]?.color}>[{c.severity.toUpperCase()}]</Text>
               {isMine && <Text bold color="cyan">[YOURS]</Text>}
-              <Text bold>@{c.author_a}</Text><Text color="gray">PR#{c.pr_number_a}  ↔</Text>
-              <Text bold>@{c.author_b}</Text><Text color="gray">PR#{c.pr_number_b}</Text>
+              <Text bold>@{c.author_a}</Text><Text color="gray">↔</Text>
+              <Text bold>@{c.author_b}</Text>
             </Box>
             <Box paddingLeft={2} flexDirection="column">
               <Text color="gray" dimColor>{c.branch_a}  vs  {c.branch_b}</Text>
@@ -218,7 +185,242 @@ function ConflictsTab({ conflicts, currentBranch }: { conflicts: ConflictAlert[]
   );
 }
 
-// ── Tab 3 & 4: Search panels (Who / Before) ───────────────────────────────────
+// ── Tab 3: Hot Zones ─────────────────────────────────────────────────────────
+
+function HotZonesTab({ hotmap }: { hotmap: HotZone[] }) {
+  if (hotmap.length === 0) {
+    return (
+      <Box paddingY={2}>
+        <Text color="gray" dimColor>No directory activity data. Waiting for GitHub sync...</Text>
+      </Box>
+    );
+  }
+
+  const maxCount = Math.max(...hotmap.map(z => z.pr_count), 1);
+
+  return (
+    <Box flexDirection="column" paddingY={1}>
+      <Text bold>Directory Activity Heatmap</Text>
+      <Text color="gray" dimColor>Directories ranked by number of PRs touching them</Text>
+      <Text> </Text>
+      {hotmap.map(z => (
+        <Box key={z.dir} gap={2} paddingLeft={1}>
+          <Text>{z.dir.padEnd(28)}</Text>
+          <Text color={z.conflict_severity ? (SEV[z.conflict_severity]?.color ?? 'green') : 'green'}>
+            {bar(z.pr_count, maxCount)}
+          </Text>
+          <Text color="gray">{String(z.pr_count).padStart(2)} PR{z.pr_count !== 1 ? 's' : ' '}</Text>
+          {z.conflict_severity && (
+            <Text bold color={SEV[z.conflict_severity]?.color}>{z.conflict_severity}</Text>
+          )}
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
+// ── Tab 4: Decisions ─────────────────────────────────────────────────────────
+
+function DecisionsTab({ decisions }: { decisions: Decision[] }) {
+  // Also read local file-based decisions
+  let localDecisions: Decision[] = [];
+  try {
+    const raw = readDecisions(process.cwd(), { limit: 50 });
+    localDecisions = raw.map(d => ({
+      id: d.id,
+      type: d.type,
+      title: d.title,
+      body: d.body,
+      author: d.author,
+      timestamp: d.timestamp,
+      status: d.status,
+    }));
+  } catch { /* no local decisions */ }
+
+  // Merge: daemon-harvested + local file decisions, dedupe by id
+  const seen = new Set<string>();
+  const all: Decision[] = [];
+  for (const d of [...decisions, ...localDecisions]) {
+    if (!seen.has(d.id)) {
+      seen.add(d.id);
+      all.push(d);
+    }
+  }
+
+  if (all.length === 0) {
+    return (
+      <Box paddingY={2} flexDirection="column">
+        <Text color="gray" dimColor>No team decisions recorded yet.</Text>
+        <Text color="gray" dimColor>Log one with: devsync log "Use Zod for validation"</Text>
+      </Box>
+    );
+  }
+
+  // Group by type
+  const byType = new Map<string, Decision[]>();
+  for (const d of all) {
+    if (!byType.has(d.type)) byType.set(d.type, []);
+    byType.get(d.type)!.push(d);
+  }
+
+  return (
+    <Box flexDirection="column" paddingY={1}>
+      <Text bold>{all.length} decision{all.length !== 1 ? 's' : ''}</Text>
+      <Text> </Text>
+      {[...byType.entries()].map(([type, items]) => (
+        <Box key={type} flexDirection="column" marginBottom={1}>
+          <Text bold color="cyan">[{type}]</Text>
+          {items.map(d => {
+            const age = d.timestamp
+              ? fmtAge(Math.floor((Date.now() - new Date(d.timestamp).getTime()) / 1000))
+              : '';
+            return (
+              <Box key={d.id} paddingLeft={2} gap={2}>
+                <Text color="white">{d.title}</Text>
+                <Text color="gray" dimColor>@{d.author}  {age}</Text>
+              </Box>
+            );
+          })}
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
+// ── Tab 5: Context ───────────────────────────────────────────────────────────
+
+function ContextTab({ context, dataAge }: { context: string | null; dataAge: number | null }) {
+  if (!context) {
+    return (
+      <Box paddingY={2} flexDirection="column">
+        <Text color="gray" dimColor>No context generated yet. Waiting for first sync...</Text>
+        <Text color="gray" dimColor>Context is auto-generated from team activity.</Text>
+      </Box>
+    );
+  }
+
+  const lines = context.split('\n');
+
+  return (
+    <Box flexDirection="column" paddingY={1}>
+      <Box gap={2} marginBottom={1}>
+        <Text bold>AI Context Summary</Text>
+        {dataAge !== null && <Text color="gray" dimColor>({fmtAge(dataAge)})</Text>}
+      </Box>
+      {lines.map((line, i) => {
+        // Simple formatting: lines starting with # are headers, - are bullets
+        if (line.startsWith('# ')) return <Text key={i} bold color="cyan">{line.slice(2)}</Text>;
+        if (line.startsWith('## ')) return <Text key={i} bold color="white">{line.slice(3)}</Text>;
+        if (line.startsWith('- ')) return <Box key={i} paddingLeft={2}><Text color="white">· {line.slice(2)}</Text></Box>;
+        if (line.trim() === '') return <Text key={i}> </Text>;
+        return <Text key={i} color="gray">{line}</Text>;
+      })}
+    </Box>
+  );
+}
+
+// ── Tab 6: Activity ──────────────────────────────────────────────────────────
+
+function ActivityTab({ activity }: { activity: ActivityData | null }) {
+  if (!activity) {
+    return (
+      <Box paddingY={2}>
+        <Text color="gray" dimColor>Loading git activity...</Text>
+      </Box>
+    );
+  }
+
+  const { commits, branches, stats } = activity;
+  const maxDirCommits = Math.max(...stats.most_active_dirs.map(d => d.commit_count), 1);
+
+  // Group commits by day
+  const groups = new Map<string, GitCommit[]>();
+  for (const c of commits.slice(0, 30)) {
+    const date = new Date(c.timestamp * 1000);
+    const now = new Date();
+    const diffDays = Math.floor((now.getTime() - date.getTime()) / 86400000);
+    let label = 'Older';
+    if (diffDays === 0) label = 'Today';
+    else if (diffDays === 1) label = 'Yesterday';
+    else if (diffDays < 7) label = 'This Week';
+    else if (diffDays < 30) label = 'This Month';
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label)!.push(c);
+  }
+
+  return (
+    <Box flexDirection="column" paddingY={1}>
+      {/* Stats */}
+      <Box gap={4} marginBottom={1}>
+        <Box flexDirection="column">
+          <Text color="gray" dimColor>Commits (30d)</Text>
+          <Text bold>{stats.total_commits_30d}</Text>
+        </Box>
+        <Box flexDirection="column">
+          <Text color="gray" dimColor>Contributors</Text>
+          <Text bold>{stats.contributors_30d.length}</Text>
+        </Box>
+        <Box flexDirection="column">
+          <Text color="gray" dimColor>Branches</Text>
+          <Text bold>{branches.length}</Text>
+        </Box>
+      </Box>
+
+      {/* Branches */}
+      <Box flexDirection="column" marginBottom={1}>
+        <Text bold>Branches ({branches.length})</Text>
+        {branches.slice(0, 8).map(b => (
+          <Box key={b.name} gap={1} paddingLeft={1}>
+            <Text color={b.is_current ? 'green' : 'gray'}>{b.is_current ? '●' : '·'}</Text>
+            <Text color={b.is_current ? 'green' : 'white'}>{b.name.padEnd(28)}</Text>
+            {b.ahead > 0 && <Text color="cyan">{b.ahead} ahead</Text>}
+            {b.behind > 0 && <Text color="yellow">{b.behind} behind</Text>}
+            {b.ahead === 0 && b.behind === 0 && !b.is_current && <Text color="gray" dimColor>up to date</Text>}
+          </Box>
+        ))}
+      </Box>
+
+      {/* Active directories */}
+      {stats.most_active_dirs.length > 0 && (
+        <Box flexDirection="column" marginBottom={1}>
+          <Text bold>Most Active Dirs (30d)</Text>
+          {stats.most_active_dirs.slice(0, 6).map(d => (
+            <Box key={d.dir} gap={2} paddingLeft={1}>
+              <Text>{d.dir.padEnd(24)}</Text>
+              <Text color="cyan">{bar(d.commit_count, maxDirCommits, 10)}</Text>
+              <Text color="gray">{d.commit_count} commits</Text>
+            </Box>
+          ))}
+        </Box>
+      )}
+
+      {/* Commit timeline */}
+      <Box flexDirection="column">
+        <Text bold>Recent Commits</Text>
+        {[...groups.entries()].map(([label, cs]) => (
+          <Box key={label} flexDirection="column" marginBottom={1}>
+            <Text color="gray" dimColor>── {label} ──</Text>
+            {cs.slice(0, 6).map(c => {
+              const age = fmtAge(Math.floor(Date.now() / 1000) - c.timestamp);
+              const msg = c.message.length > 50 ? c.message.slice(0, 48) + '…' : c.message;
+              return (
+                <Box key={c.hash} gap={1} paddingLeft={1}>
+                  <Text color="gray">{c.short_hash}</Text>
+                  <Text color="cyan">@{c.author_name.padEnd(12)}</Text>
+                  <Text>{msg.padEnd(52)}</Text>
+                  <Text color="gray" dimColor>{age}</Text>
+                </Box>
+              );
+            })}
+            {cs.length > 6 && <Box paddingLeft={2}><Text color="gray" dimColor>…+{cs.length - 6} more</Text></Box>}
+          </Box>
+        ))}
+      </Box>
+    </Box>
+  );
+}
+
+// ── Tab 7: Before (Search) ───────────────────────────────────────────────────
 
 interface SearchEntry { branch:string; pr_number:number; author_login:string; additions:number; deletions:number; updated_at:number }
 interface SearchOther { branch:string; pr_number:number; author_login:string; updated_at:number; is_stale:number }
@@ -230,15 +432,7 @@ interface SearchResult {
   others: SearchOther[];
 }
 
-function SearchPanel({
-  repo,
-  mode,
-  isActive,
-}: {
-  repo: string;
-  mode: 'who' | 'before';
-  isActive: boolean;
-}) {
+function BeforeTab({ repo, isActive }: { repo: string; isActive: boolean }) {
   const [inputActive, setInputActive] = useState(false);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
@@ -261,23 +455,18 @@ function SearchPanel({
         return files.some(f => f.startsWith(trimmed) || f === trimmed);
       });
 
-      let others: SearchOther[] = [];
-      if (mode === 'before') {
-        const whoPathRes = await sendToDaemon<{ entries: SearchOther[] }>('who_is_on_paths', { repo, paths: [trimmed] });
-        const seen = new Set<string>();
-        others = whoPathRes.entries.filter((e: SearchOther) => {
-          if (e.is_stale !== 0 || seen.has(e.branch)) return false;
-          seen.add(e.branch);
-          return true;
-        });
-      }
+      const whoPathRes = await sendToDaemon<{ entries: SearchOther[] }>('who_is_on_paths', { repo, paths: [trimmed] });
+      const seen = new Set<string>();
+      const others = whoPathRes.entries.filter((e: SearchOther) => {
+        if (e.is_stale !== 0 || seen.has(e.branch)) return false;
+        seen.add(e.branch);
+        return true;
+      });
 
-      const decisions = mode === 'before'
-        ? readDecisions(process.cwd(), { limit: 20 })
-            .filter(d => d.context?.files?.some((f: string) => f.startsWith(trimmed) || trimmed.startsWith(f)))
-            .slice(0,3)
-            .map(d => ({ title: d.title, author: d.author, ageSeconds: Math.floor((Date.now()-new Date(d.timestamp).getTime())/1000) }))
-        : [];
+      const decisions = readDecisions(process.cwd(), { limit: 20 })
+        .filter(d => d.context?.files?.some((f: string) => f.startsWith(trimmed) || trimmed.startsWith(f)))
+        .slice(0,3)
+        .map(d => ({ title: d.title, author: d.author, ageSeconds: Math.floor((Date.now()-new Date(d.timestamp).getTime())/1000) }));
 
       setResult({ path: trimmed, entries: whoRes.entries, conflicts: fileConflicts, decisions, others });
     } catch (err) {
@@ -285,7 +474,7 @@ function SearchPanel({
     } finally {
       setLoading(false);
     }
-  }, [repo, mode]);
+  }, [repo]);
 
   useInput((input, key) => {
     if (input === '/') { setInputActive(true); setQuery(''); return; }
@@ -296,19 +485,15 @@ function SearchPanel({
     if (key.escape) { setInputActive(false); setQuery(''); }
   }, { isActive: isActive && inputActive });
 
-  const placeholder = mode === 'who' ? 'src/auth/session.ts' : 'src/auth/  or  src/api/routes.ts';
-  const hint = mode === 'who' ? 'See who has open PRs on a file' : 'Pre-flight check before editing';
-
   return (
     <Box flexDirection="column" paddingY={1}>
-      {/* Result */}
       {loading && <Text color="yellow">Searching…</Text>}
       {error && <Text color="red">⚠ {error}</Text>}
 
       {result && !loading && (
         <Box flexDirection="column">
           <Box gap={2} marginBottom={1}>
-            <Text bold color="white">{result.path}</Text>
+            <Text bold>{result.path}</Text>
             {result.conflicts.length > 0
               ? <Text bold color="red">⚠ {result.conflicts.length} conflict{result.conflicts.length!==1?'s':''}</Text>
               : result.entries.length === 0
@@ -317,49 +502,19 @@ function SearchPanel({
             }
           </Box>
 
-          {result.conflicts.map(c => {
-            const files = parseFiles(c.shared_files as unknown as string);
-            const matching = files.filter(f => f.startsWith(result.path) || f === result.path);
-            return (
-              <Box key={c.id} flexDirection="column" marginBottom={1}>
-                <Box gap={2}>
-                  <Text bold color={SEV[c.severity]?.color}>[{c.severity.toUpperCase()}]</Text>
-                  <Text>@{c.author_a} PR#{c.pr_number_a}</Text>
-                  <Text color="gray">↔</Text>
-                  <Text>@{c.author_b} PR#{c.pr_number_b}</Text>
-                </Box>
-                {matching.slice(0,3).map(f => <Box key={f} paddingLeft={2}><Text color="gray" dimColor>· {f}</Text></Box>)}
-              </Box>
-            );
-          })}
-
           {result.entries.length > 0 && (
             <Box flexDirection="column" marginBottom={1}>
-              <Text color="gray" dimColor>Open PRs  ({result.entries.length})</Text>
-              {result.entries.map(e => {
-                const inConflict = result.conflicts.some(c => c.branch_a===e.branch||c.branch_b===e.branch);
-                return (
-                  <Box key={e.pr_number} gap={2} paddingLeft={1}>
-                    <Text color={inConflict ? 'red' : 'green'}>{inConflict ? '⚠' : '·'}</Text>
-                    <Text bold color="cyan">@{e.author_login}</Text>
-                    <Text color="gray">PR #{e.pr_number}</Text>
-                    <Text>{e.branch}</Text>
-                    <Text color="gray" dimColor>+{e.additions}/-{e.deletions}  {fmtAge(Math.floor(Date.now()/1000)-e.updated_at)}</Text>
-                  </Box>
-                );
-              })}
+              <Text color="gray" dimColor>Open PRs ({result.entries.length})</Text>
+              {result.entries.map(e => (
+                <Box key={e.pr_number} gap={2} paddingLeft={1}>
+                  <Text bold color="cyan">@{e.author_login}</Text>
+                  <Text color="gray">PR #{e.pr_number}</Text>
+                  <Text>{e.branch}</Text>
+                  <Text color="gray" dimColor>+{e.additions}/-{e.deletions}  {fmtAge(Math.floor(Date.now()/1000)-e.updated_at)}</Text>
+                </Box>
+              ))}
             </Box>
           )}
-
-          {result.others.filter(e => !result.entries.some(x => x.branch===e.branch)).map(e => (
-            <Box key={e.branch} gap={2} paddingLeft={1}>
-              <Text color="yellow">→</Text>
-              <Text bold color="cyan">@{e.author_login}</Text>
-              <Text color="gray">PR #{e.pr_number}</Text>
-              <Text color="gray">{e.branch}</Text>
-              <Text color="gray" dimColor>{fmtAge(Math.floor(Date.now()/1000)-e.updated_at)}</Text>
-            </Box>
-          ))}
 
           {result.decisions.length > 0 && (
             <Box flexDirection="column" marginTop={1}>
@@ -378,36 +533,34 @@ function SearchPanel({
 
       {!result && !loading && !error && (
         <Box flexDirection="column" paddingY={1}>
-          <Text color="gray">{hint}</Text>
-          <Text color="gray" dimColor>Press / to search</Text>
+          <Text color="gray">Pre-flight check before editing a file</Text>
+          <Text color="gray" dimColor>Press / to search a file path</Text>
         </Box>
       )}
 
-      {/* Input bar */}
       <Box marginTop={1} gap={1}>
         {inputActive ? (
           <>
             <Text color="cyan">/</Text>
-            <TextInput value={query} onChange={setQuery} onSubmit={val => { void run(val); }} placeholder={placeholder} focus={true} />
+            <TextInput value={query} onChange={setQuery} onSubmit={val => { void run(val); }} placeholder="src/auth/session.ts" focus={true} />
             <Text color="gray" dimColor>↵ search  Esc cancel</Text>
           </>
         ) : (
-          <Text color="gray" dimColor>{result ? 'Press / for new search  · Esc clear' : 'Press / to search'}</Text>
+          <Text color="gray" dimColor>{result ? '/ new search  · Esc clear' : 'Press / to search'}</Text>
         )}
       </Box>
     </Box>
   );
 }
 
-// ── Main App ──────────────────────────────────────────────────────────────────
+// ── Main App ─────────────────────────────────────────────────────────────────
 
 export function App({ repo }: AppProps) {
   const { exit } = useApp();
-  const [activeTab, setActiveTab] = useState<Tab>('overview');
+  const [activeTab, setActiveTab] = useState<Tab>('team');
   const d = useDaemon(repo);
   const isTTY = process.stdin.isTTY === true;
 
-  // Global shortcuts — number keys always work
   useInput((input, key) => {
     if ((key.ctrl && input === 'c') || input === 'q') { exit(); return; }
     if (key.tab) {
@@ -416,10 +569,13 @@ export function App({ repo }: AppProps) {
       return;
     }
     if (input === 'r') { void d.refresh(); return; }
-    if (input === '1') setActiveTab('overview');
+    if (input === '1') setActiveTab('team');
     if (input === '2') setActiveTab('conflicts');
-    if (input === '3') setActiveTab('who');
-    if (input === '4') setActiveTab('before');
+    if (input === '3') setActiveTab('hotzones');
+    if (input === '4') setActiveTab('decisions');
+    if (input === '5') setActiveTab('context');
+    if (input === '6') setActiveTab('activity');
+    if (input === '7') setActiveTab('before');
   }, { isActive: isTTY });
 
   const conflictCount = d.conflicts.length;
@@ -430,63 +586,63 @@ export function App({ repo }: AppProps) {
   return (
     <Box flexDirection="column" width="100%">
       {/* Header */}
-      <Box borderStyle="single" borderColor="cyan" paddingX={1} justifyContent="space-between">
-        <Box gap={2}>
-          <Text bold color="cyan">DevSync</Text>
-          <Text color="gray">{repo.split('/')[1] ?? repo}</Text>
-          <Text color="gray">  </Text>
-          {TABS.map(tab => {
-            const isActive = activeTab === tab.id;
-            const badge = tab.id === 'conflicts' && conflictCount > 0
-              ? ` (${criticalCount > 0 ? '🔴' : '🟡'}${conflictCount})`
-              : '';
-            return (
-              <Text key={tab.id} bold={isActive} color={isActive ? 'white' : 'gray'} backgroundColor={isActive ? 'blue' : undefined}>
-                {' '}{tab.label}{badge}{' '}
-              </Text>
-            );
-          })}
-        </Box>
-        <Box gap={2}>
-          {d.loading && <Text color="yellow">syncing…</Text>}
-          {d.error && <Text color="red">⚠ offline</Text>}
-          {ageStr && !d.loading && (
-            <Text color={isStale ? 'yellow' : 'gray'} dimColor={!isStale}>
-              {isStale ? '⚠ ' : ''}{ageStr}
-            </Text>
-          )}
-        </Box>
+      <Box paddingX={1} marginBottom={0}>
+        <Text bold color="cyan">⚡ DevSync</Text>
+        <Text color="gray"> {repo.split('/')[1] ?? repo}  </Text>
+        {d.loading && <Text color="yellow">syncing…</Text>}
+        {!d.loading && d.error && <Text color="red">⚠ offline</Text>}
+        {!d.loading && !d.error && ageStr && (
+          <Text color={isStale ? 'yellow' : 'gray'} dimColor={!isStale}>{ageStr}</Text>
+        )}
       </Box>
+      <Box paddingX={1} marginBottom={0}>
+        {TABS.map(tab => {
+          const isActive = activeTab === tab.id;
+          const badge = tab.id === 'conflicts' && conflictCount > 0 ? `(${conflictCount})` : '';
+          return (
+            <React.Fragment key={tab.id}>
+              <Text bold={isActive} color={isActive ? 'cyan' : 'gray'} inverse={isActive}>
+                {` ${tab.key}:${tab.label}${badge} `}
+              </Text>
+              <Text> </Text>
+            </React.Fragment>
+          );
+        })}
+      </Box>
+      <Box paddingX={1}><Text color="gray">{'─'.repeat(76)}</Text></Box>
 
       {/* Content */}
-      <Box flexDirection="column" paddingX={1} minHeight={22}>
+      <Box flexDirection="column" paddingX={1} minHeight={20}>
         {d.error ? (
           <Box flexDirection="column" paddingY={1}>
             <Text color="red">Cannot connect to DevSync daemon.</Text>
-            <Text color="gray">Start it with: <Text color="white">devsync daemon start</Text></Text>
+            <Text color="gray">Start it with: <Text color="white">devsync start</Text></Text>
           </Box>
-        ) : activeTab === 'overview' ? (
-          <Overview prs={d.prs} conflicts={d.conflicts} hotmap={d.hotmap} currentBranch={d.currentBranch} />
+        ) : activeTab === 'team' ? (
+          <TeamTab prs={d.prs} conflicts={d.conflicts} currentBranch={d.currentBranch} />
         ) : activeTab === 'conflicts' ? (
           <ConflictsTab conflicts={d.conflicts} currentBranch={d.currentBranch} />
-        ) : activeTab === 'who' ? (
-          <SearchPanel repo={repo} mode="who" isActive={activeTab === 'who'} />
+        ) : activeTab === 'hotzones' ? (
+          <HotZonesTab hotmap={d.hotmap} />
+        ) : activeTab === 'decisions' ? (
+          <DecisionsTab decisions={d.decisions} />
+        ) : activeTab === 'context' ? (
+          <ContextTab context={d.context} dataAge={d.dataAge} />
+        ) : activeTab === 'activity' ? (
+          <ActivityTab activity={d.activity} />
         ) : (
-          <SearchPanel repo={repo} mode="before" isActive={activeTab === 'before'} />
+          <BeforeTab repo={repo} isActive={activeTab === 'before'} />
         )}
       </Box>
 
       {/* Footer */}
-      <Box borderStyle="single" borderColor="gray" paddingX={1}>
+      <Box paddingX={1}>
         <Text color="gray">
-          <Text color="white">1</Text> Overview{'  '}
-          <Text color="white">2</Text> Conflicts{'  '}
-          <Text color="white">3</Text> Who{'  '}
-          <Text color="white">4</Text> Before{'  '}
-          <Text color="white">Tab</Text> cycle{'  '}
-          {(activeTab === 'who' || activeTab === 'before') && <><Text color="cyan">/</Text>{' '}search{'  '}</>}
-          <Text color="white">r</Text> refresh{'  '}
-          <Text color="white">q</Text> quit
+          <Text color="white">1-7</Text>{' switch  '}
+          <Text color="white">Tab</Text>{' cycle  '}
+          {activeTab === 'before' && <><Text color="cyan">/</Text>{' search  '}</>}
+          <Text color="white">r</Text>{' refresh  '}
+          <Text color="white">q</Text>{' quit'}
         </Text>
       </Box>
     </Box>

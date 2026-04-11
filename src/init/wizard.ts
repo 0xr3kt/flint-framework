@@ -13,6 +13,7 @@ import { execSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { detectGitRepo, writeConfig, getDevSyncDir } from './config.js';
 import { saveGitHubToken } from '../auth/token.js';
+import { deviceFlowAuth, openBrowser } from '../auth/device-flow.js';
 import type { DevSyncConfig } from '../types.js';
 
 const HOME = homedir();
@@ -38,7 +39,7 @@ function tryGhCliToken(): string | null {
 }
 
 async function acquireToken(): Promise<{ token: string; login: string }> {
-  // Try gh CLI first — zero friction if they're already logged in
+  // Strategy 1: Try gh CLI first — zero friction if they're already logged in
   const spinner = ora('Looking for existing GitHub auth...').start();
   const ghToken = tryGhCliToken();
 
@@ -48,13 +49,27 @@ async function acquireToken(): Promise<{ token: string; login: string }> {
       spinner.succeed(`Found gh CLI auth — authenticated as @${user}`);
       return { token: ghToken, login: user };
     } catch {
-      spinner.info('gh CLI token found but invalid, falling back to manual.');
+      spinner.info('gh CLI token found but invalid, trying other methods...');
     }
   } else {
-    spinner.info('gh CLI not found.');
+    spinner.info('No gh CLI found, trying Device Flow...');
   }
 
-  // Manual fallback — open the token page with scopes pre-filled
+  // Strategy 2: GitHub Device Flow (browser opens → user clicks authorize → done)
+  try {
+    const deviceSpinner = ora('Starting GitHub Device Flow...').start();
+    const result = await deviceFlowAuth();
+    if (result) {
+      deviceSpinner.succeed(`Authenticated as @${result.login}`);
+      return result;
+    }
+    deviceSpinner.info('No OAuth client_id configured, falling back to manual token.');
+  } catch (err) {
+    console.log(`  \x1b[33m⚠\x1b[0m Device Flow failed: ${err instanceof Error ? err.message : err}`);
+    console.log('  Falling back to manual token...\n');
+  }
+
+  // Strategy 3: Manual PAT — open the token page with scopes pre-filled
   const tokenUrl =
     'https://github.com/settings/tokens/new?scopes=repo,read:org,read:user&description=DevSync';
 
@@ -258,11 +273,7 @@ function installBackgroundService(binPath: string): boolean {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-
-function openBrowser(url: string): void {
-  const cmd = platform() === 'darwin' ? 'open' : 'xdg-open';
-  try { spawnSync(cmd, [url]); } catch { /* ignore */ }
-}
+// openBrowser is imported from ../auth/device-flow.js
 
 // ── Main wizard ───────────────────────────────────────────────────────────────
 

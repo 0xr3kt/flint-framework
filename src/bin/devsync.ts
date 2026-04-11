@@ -145,18 +145,26 @@ program
       }
     }
 
-    // Step 3: Start web server
+    // Step 3: Start web server (non-blocking — it runs forever)
     const webSpinner = ora('Starting web dashboard...').start();
     try {
       const { startWebServer } = await import('../web/server/index.js');
-      await startWebServer({ port });
+      // Don't await — startWebServer never resolves (keeps server alive)
+      startWebServer({ port }).catch((err) => {
+        console.error('Web server error:', err instanceof Error ? err.message : err);
+      });
+      // Give the server a moment to bind the port
+      await new Promise(r => setTimeout(r, 500));
       webSpinner.succeed(`Web dashboard at ${chalk.cyan(`http://localhost:${port}`)}`);
     } catch (err) {
       webSpinner.fail(`Web server failed: ${err instanceof Error ? err.message : err}`);
     }
 
-    console.log(`\n  ${chalk.green('Ready!')} Open ${chalk.cyan(`http://localhost:${port}`)} in your browser.\n`);
+    console.log(`\n  ${chalk.green('Ready!')} Open ${chalk.cyan(`http://localhost:${port}`)} in your browser.`);
     console.log(chalk.dim('  Press Ctrl+C to stop.\n'));
+
+    // Keep the process alive
+    await new Promise(() => {});
   });
 
 // ── status ───────────────────────────────────────────────────────────────────
@@ -406,9 +414,24 @@ program
     }
   });
 
-// Default: show help
-program.action(() => {
-  program.help();
+// ── dashboard ───────────────────────────────────────────────────────────────
+program
+  .command('dashboard')
+  .description('Open the interactive terminal dashboard')
+  .action(async () => {
+    const { startDashboard } = await import('../dashboard/index.js');
+    startDashboard();
+  });
+
+// Default: open dashboard (or help if not initialized)
+program.action(async () => {
+  const configPath = join(process.cwd(), '.devsync', 'config.json');
+  if (!existsSync(configPath)) {
+    program.help();
+    return;
+  }
+  const { startDashboard } = await import('../dashboard/index.js');
+  startDashboard();
 });
 
 program.parseAsync(process.argv).catch((err) => {
