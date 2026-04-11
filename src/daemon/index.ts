@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:net';
-import { existsSync, writeFileSync, unlinkSync, readFileSync, mkdirSync } from 'node:fs';
+import { existsSync, writeFileSync, unlinkSync, readFileSync, mkdirSync, watch, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { getDb, closeDb } from '../db/index.js';
@@ -24,8 +24,11 @@ let syncComplete = false;
 let syncIntervalHandle: ReturnType<typeof setInterval> | null = null;
 let server: Server | null = null;
 let consecutiveFailures = 0;
-let currentIntervalMs = 5 * 60 * 1000; // default 5 minutes
+let currentIntervalMs = 30 * 1000; // 30 seconds — 304s are free, no rate limit cost
 let currentRepo: string | null = null;
+let fileWatcher: FSWatcher | null = null;
+let reindexTimer: ReturnType<typeof setTimeout> | null = null;
+let reindexing = false;
 
 // Lazy imports (avoids circular deps at module load time)
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -526,10 +529,53 @@ function startSyncInterval(repo: string, intervalMs: number): void {
   }, intervalMs);
 }
 
+// -- File watcher for instant code intel reindex --
+function startFileWatcher(repoPath: string, repo: string): void {
+  if (fileWatcher) { fileWatcher.close(); fileWatcher = null; }
+
+  const SKIP = new Set(['node_modules', 'dist', '.git', 'GitNexus', '.devsync', 'coverage', '__pycache__', '.next']);
+  const CODE_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.py', '.go', '.rs', '.java', '.rb', '.php', '.vue']);
+
+  function triggerReindex() {
+    if (reindexTimer) clearTimeout(reindexTimer);
+    reindexTimer = setTimeout(async () => {
+      if (reindexing) return;
+      reindexing = true;
+      try {
+        const { fullIndex } = await import('../code-intel/index.js');
+        const db = getDb();
+        const t0 = Date.now();
+        const result = await fullIndex(db, repo, repoPath);
+        console.log(`[reindex] ${result.symbolCount} symbols, ${result.refCount} edges (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
+      } catch (err) {
+        console.error('[reindex] Error:', err instanceof Error ? err.message : err);
+      } finally {
+        reindexing = false;
+      }
+    }, 1500); // debounce 1.5s
+  }
+
+  try {
+    fileWatcher = watch(repoPath, { recursive: true }, (_event, filename) => {
+      if (!filename) return;
+      const parts = filename.toString().split('/');
+      if (parts.some(p => SKIP.has(p))) return;
+      const ext = '.' + filename.toString().split('.').pop();
+      if (!CODE_EXTS.has(ext)) return;
+      triggerReindex();
+    });
+    console.log('[watcher] Watching for file changes...');
+  } catch {
+    console.warn('[watcher] Could not start file watcher — reindex manually');
+  }
+}
+
 // -- Graceful shutdown --
 function shutdown(signal: string): void {
   console.log(`\nReceived ${signal}. Shutting down...`);
   if (syncIntervalHandle) clearInterval(syncIntervalHandle);
+  if (fileWatcher) { fileWatcher.close(); fileWatcher = null; }
+  if (reindexTimer) clearTimeout(reindexTimer);
   if (server) server.close();
   releaseLock();
   closeDb();
@@ -570,6 +616,9 @@ export async function startDaemon(): Promise<void> {
 
   // Start adaptive polling — interval adjusts on each sync based on repo activity
   startSyncInterval(repo, currentIntervalMs);
+
+  // Watch local files for instant code intel reindex
+  startFileWatcher(process.cwd(), repo);
 
   console.log(`Daemon ready. Polling every ${currentIntervalMs / 1000}s.`);
 }

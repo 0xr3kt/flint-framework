@@ -54,10 +54,11 @@ function computeTeamStateHash(
  * More active repos get polled more frequently.
  */
 export function computePollInterval(prCount: number, recentCommitsPerHour: number): number {
-  if (recentCommitsPerHour > 10) return 2 * 60 * 1000;   // 2 minutes
-  if (recentCommitsPerHour > 1)  return 5 * 60 * 1000;   // 5 minutes
-  if (prCount === 0)             return 15 * 60 * 1000;  // 15 minutes (quiet repo)
-  return 10 * 60 * 1000;                                  // 10 minutes (default)
+  // Aggressive polling — 304 (Not Modified) responses are free and don't count against rate limit
+  if (recentCommitsPerHour > 10) return 15 * 1000;   // 15 seconds (very active)
+  if (recentCommitsPerHour > 1)  return 30 * 1000;   // 30 seconds
+  if (prCount === 0)             return 60 * 1000;    // 60 seconds (quiet repo)
+  return 30 * 1000;                                    // 30 seconds (default)
 }
 
 /**
@@ -143,7 +144,7 @@ export async function syncRepo(repo: string): Promise<{
 
   if (!client.hasToken) {
     console.log(`[sync] No GitHub token — skipping PR sync. Code intelligence still active.`);
-    return { prsUpserted: 0, prsClosed: 0, stateChanged: false, pollIntervalMs: 300_000 };
+    return { prsUpserted: 0, prsClosed: 0, stateChanged: false, pollIntervalMs: 60_000 };
   }
 
   const now = Math.floor(Date.now() / 1000);

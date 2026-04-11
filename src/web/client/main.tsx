@@ -13,6 +13,7 @@ import {
   Settings,
   GitBranch,
   Terminal,
+  Activity,
 } from 'lucide-react';
 
 const AtlasGraph = React.lazy(() => import('@/components/AtlasGraph'));
@@ -27,6 +28,7 @@ import { ConflictList } from '@/components/ConflictList';
 import { ContextPanel } from '@/components/ContextPanel';
 import { HotmapPanel } from '@/components/HotmapPanel';
 import { DecisionsPanel } from '@/components/DecisionsPanel';
+import { ActivityPanel } from '@/components/ActivityPanel';
 import './style.css';
 
 const REPO =
@@ -34,7 +36,7 @@ const REPO =
   new URLSearchParams(window.location.search).get('repo') ??
   'unknown/repo';
 
-type View = 'team' | 'conflicts' | 'hotmap' | 'decisions' | 'context' | 'atlas' | 'code';
+type View = 'team' | 'conflicts' | 'hotmap' | 'decisions' | 'context' | 'atlas' | 'code' | 'activity';
 
 interface NavItem {
   id: View;
@@ -49,6 +51,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'hotmap',     icon: Flame,       label: 'Hot Zones', group: 0 },
   { id: 'decisions',  icon: ScrollText,  label: 'Decisions', group: 1 },
   { id: 'context',    icon: Sparkles,    label: 'Context',   group: 1 },
+  { id: 'activity',   icon: Activity,    label: 'Activity',  group: 2 },
   { id: 'atlas',      icon: Globe,       label: 'Atlas',     group: 2 },
   { id: 'code',       icon: Code2,       label: 'Code',      group: 2 },
 ];
@@ -326,6 +329,14 @@ function App() {
                       <ContextPanel repo={REPO} />
                     </>
                   )}
+                </div>
+              </ScrollArea>
+            )}
+
+            {active === 'activity' && (
+              <ScrollArea className="h-full">
+                <div className="mx-auto max-w-3xl px-6 py-5">
+                  <ActivityPanel repo={REPO} />
                 </div>
               </ScrollArea>
             )}

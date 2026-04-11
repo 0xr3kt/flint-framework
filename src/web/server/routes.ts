@@ -6,6 +6,7 @@ import { getDb } from '../../db/index.js';
 import { getPullRequests } from '../../db/queries/pull_requests.js';
 import { getFileDetail } from '../../db/queries/file_detail.js';
 import { getFileSymbols, getCallersOf, getCallerCount } from '../../code-intel/storage.js';
+import { parseGitLog, parseGitBranches, getRepoStats } from '../../git/local-activity.js';
 
 export function registerRoutes(app: Express, repo: string): void {
   // GET /api/status
@@ -397,6 +398,46 @@ export function registerRoutes(app: Express, repo: string): void {
       res.json(result);
     } catch (err) {
       res.status(503).json({ error: 'Daemon unavailable', message: (err as Error).message });
+    }
+  });
+
+  // ── Git Activity endpoints (local git, no GitHub API needed) ──
+
+  // GET /api/activity?days=30
+  app.get('/api/activity', (_req: Request, res: Response) => {
+    const days = _req.query.days ? parseInt(_req.query.days as string) : 30;
+    try {
+      const commits = parseGitLog(process.cwd(), days);
+      const branches = parseGitBranches(process.cwd());
+      const stats = getRepoStats(process.cwd());
+      res.json({ commits, branches, stats });
+    } catch (err) {
+      res.status(500).json({ error: 'Git error', message: (err as Error).message });
+    }
+  });
+
+  // GET /api/activity/recent-files?days=7
+  app.get('/api/activity/recent-files', (_req: Request, res: Response) => {
+    const days = _req.query.days ? parseInt(_req.query.days as string) : 7;
+    try {
+      const commits = parseGitLog(process.cwd(), days);
+      // Build map of file → { commit_count, last_changed, authors }
+      const fileMap = new Map<string, { commit_count: number; last_changed: number; authors: Set<string> }>();
+      for (const c of commits) {
+        for (const f of c.files) {
+          const entry = fileMap.get(f.path) ?? { commit_count: 0, last_changed: 0, authors: new Set() };
+          entry.commit_count++;
+          entry.last_changed = Math.max(entry.last_changed, c.timestamp);
+          entry.authors.add(c.author_name);
+          fileMap.set(f.path, entry);
+        }
+      }
+      const files = [...fileMap.entries()]
+        .map(([path, data]) => ({ path, commit_count: data.commit_count, last_changed: data.last_changed, authors: [...data.authors] }))
+        .sort((a, b) => b.last_changed - a.last_changed);
+      res.json({ files });
+    } catch (err) {
+      res.status(500).json({ error: 'Git error', message: (err as Error).message });
     }
   });
 }
