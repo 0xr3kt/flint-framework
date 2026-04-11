@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.db
+.env
+.devsync/.env
+GitNexus/
+.playwright-mcp/
+*.png
+bin/
+ideas.md

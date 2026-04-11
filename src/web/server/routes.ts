@@ -1,0 +1,349 @@
+import type { Express, Request, Response } from 'express';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { sendToDaemon } from '../../mcp/daemon-client.js';
+import { getDb } from '../../db/index.js';
+import { getPullRequests } from '../../db/queries/pull_requests.js';
+import { getFileDetail } from '../../db/queries/file_detail.js';
+import { getFileSymbols, getCallersOf, getCallerCount } from '../../code-intel/storage.js';
+
+export function registerRoutes(app: Express, repo: string): void {
+  // GET /api/status
+  app.get('/api/status', async (_req: Request, res: Response) => {
+    try {
+      const result = await sendToDaemon('get_status', {});
+      res.json(result);
+    } catch (err) {
+      res.status(503).json({ error: 'Daemon unavailable', message: (err as Error).message });
+    }
+  });
+
+  // GET /api/conflicts?repo=owner/repo
+  app.get('/api/conflicts', async (req: Request, res: Response) => {
+    const r = (req.query.repo as string) || repo;
+    try {
+      const result = await sendToDaemon('get_conflicts', { repo: r });
+      res.json(result);
+    } catch (err) {
+      res.status(503).json({ error: 'Daemon unavailable', message: (err as Error).message });
+    }
+  });
+
+  // GET /api/context?repo=&tier=standard
+  app.get('/api/context', async (req: Request, res: Response) => {
+    const r = (req.query.repo as string) || repo;
+    const tier = (req.query.tier as string) || 'standard';
+    try {
+      const result = await sendToDaemon('get_context', { repo: r, tier });
+      res.json(result);
+    } catch (err) {
+      res.status(503).json({ error: 'Daemon unavailable', message: (err as Error).message });
+    }
+  });
+
+  // GET /api/prs?repo=
+  app.get('/api/prs', (req: Request, res: Response) => {
+    const r = (req.query.repo as string) || repo;
+    try {
+      const db = getDb();
+      const prs = getPullRequests(db, r, 'open');
+      res.json({ prs });
+    } catch (err) {
+      res.status(500).json({ error: 'DB error', message: (err as Error).message });
+    }
+  });
+
+  // GET /api/who?repo=&file=
+  app.get('/api/who', async (req: Request, res: Response) => {
+    const r = (req.query.repo as string) || repo;
+    const file = req.query.file as string;
+    if (!file) { res.status(400).json({ error: 'file is required' }); return; }
+    try {
+      const result = await sendToDaemon('who_is_on', { repo: r, file });
+      res.json(result);
+    } catch (err) {
+      res.status(503).json({ error: 'Daemon unavailable', message: (err as Error).message });
+    }
+  });
+
+  // POST /api/sync?repo=
+  app.post('/api/sync', async (req: Request, res: Response) => {
+    const r = (req.query.repo as string) || repo;
+    try {
+      const result = await sendToDaemon('trigger_sync', { repo: r });
+      res.json(result);
+    } catch (err) {
+      res.status(503).json({ error: 'Daemon unavailable', message: (err as Error).message });
+    }
+  });
+
+  // GET /api/hotmap?repo=
+  app.get('/api/hotmap', async (req: Request, res: Response) => {
+    const r = (req.query.repo as string) || repo;
+    try {
+      const result = await sendToDaemon('get_hotmap', { repo: r });
+      res.json(result);
+    } catch (err) {
+      res.status(503).json({ error: 'Daemon unavailable', message: (err as Error).message });
+    }
+  });
+
+  // GET /api/blast?repo=&pr_number=
+  app.get('/api/blast', async (req: Request, res: Response) => {
+    const r = (req.query.repo as string) || repo;
+    const pr_number = parseInt(req.query.pr_number as string);
+    try {
+      const result = await sendToDaemon('get_blast_radius', { repo: r, pr_number });
+      res.json(result);
+    } catch (err) {
+      res.status(503).json({ error: 'Daemon unavailable', message: (err as Error).message });
+    }
+  });
+
+  // GET /api/catchup?repo=&since=
+  app.get('/api/catchup', async (req: Request, res: Response) => {
+    const r = (req.query.repo as string) || repo;
+    const since = req.query.since as string;
+    try {
+      const result = await sendToDaemon('get_catchup', { repo: r, since: since ? parseInt(since) : undefined });
+      res.json(result);
+    } catch (err) {
+      res.status(503).json({ error: 'Daemon unavailable', message: (err as Error).message });
+    }
+  });
+
+  // GET /api/decisions?repo=
+  app.get('/api/decisions', async (req: Request, res: Response) => {
+    const r = (req.query.repo as string) || repo;
+    try {
+      const result = await sendToDaemon('get_harvested_decisions', { repo: r });
+      res.json(result);
+    } catch (err) {
+      res.status(503).json({ error: 'Daemon unavailable', message: (err as Error).message });
+    }
+  });
+
+  // GET /api/atlas?repo=&focus=&depth=
+  app.get('/api/atlas', async (req: Request, res: Response) => {
+    const r = (req.query.repo as string) || repo;
+    const focus = req.query.focus as string | undefined;
+    const depth = req.query.depth ? parseInt(req.query.depth as string) : undefined;
+    try {
+      const result = await sendToDaemon('get_atlas_graph', { repo: r, focus, depth });
+      res.json(result);
+    } catch (err) {
+      res.status(503).json({ error: 'Daemon unavailable', message: (err as Error).message });
+    }
+  });
+
+  // GET /api/atlas/node-detail?repo=&file=
+  app.get('/api/atlas/node-detail', (req: Request, res: Response) => {
+    const r = (req.query.repo as string) || repo;
+    const file = req.query.file as string;
+    if (!file) { res.status(400).json({ error: 'file is required' }); return; }
+    try {
+      const db = getDb();
+      const detail = getFileDetail(db, r, file);
+      res.json(detail);
+    } catch (err) {
+      res.status(500).json({ error: 'Query error', message: (err as Error).message });
+    }
+  });
+
+  // GET /api/code-graph?repo=
+  app.get('/api/code-graph', (req: Request, res: Response) => {
+    const r = (req.query.repo as string) || repo;
+    try {
+      const db = getDb();
+
+      // All symbols
+      const symbols = db.prepare(`
+        SELECT id, name, kind, file_path, start_line, end_line, is_exported, parent_id, parameter_count, return_type, is_async
+        FROM symbols WHERE repo = ?
+      `).all(r) as Array<{
+        id: string; name: string; kind: string; file_path: string;
+        start_line: number; end_line: number; is_exported: number;
+        parent_id: string | null; parameter_count: number;
+        return_type: string | null; is_async: number;
+      }>;
+
+      // All refs (calls + structural)
+      const refs = db.prepare(`
+        SELECT source_id, target_id, type, confidence, resolution_tier
+        FROM symbol_refs WHERE repo = ?
+      `).all(r) as Array<{
+        source_id: string; target_id: string; type: string; confidence: number; resolution_tier: number;
+      }>;
+
+      // Caller counts (incoming edges)
+      const callerCounts = db.prepare(`
+        SELECT target_id, COUNT(*) as cnt
+        FROM symbol_refs WHERE repo = ? AND type = 'calls'
+        GROUP BY target_id
+      `).all(r) as Array<{ target_id: string; cnt: number }>;
+      const callerMap = new Map(callerCounts.map(c => [c.target_id, c.cnt]));
+
+      // Callee counts (outgoing edges)
+      const calleeCounts = db.prepare(`
+        SELECT source_id, COUNT(*) as cnt
+        FROM symbol_refs WHERE repo = ? AND type = 'calls'
+        GROUP BY source_id
+      `).all(r) as Array<{ source_id: string; cnt: number }>;
+      const calleeMap = new Map(calleeCounts.map(c => [c.source_id, c.cnt]));
+
+      const nodes = symbols.map(s => ({
+        id: s.id,
+        name: s.name,
+        kind: s.kind,
+        filePath: s.file_path,
+        dir: s.file_path.split('/').slice(0, 3).join('/'),
+        startLine: s.start_line,
+        endLine: s.end_line,
+        isExported: !!s.is_exported,
+        parentId: s.parent_id,
+        paramCount: s.parameter_count,
+        returnType: s.return_type,
+        isAsync: !!s.is_async,
+        callerCount: callerMap.get(s.id) ?? 0,
+        calleeCount: calleeMap.get(s.id) ?? 0,
+      }));
+
+      const edges = refs.map(r => ({
+        source: r.source_id,
+        target: r.target_id,
+        type: r.type,
+        confidence: r.confidence,
+        tier: r.resolution_tier,
+      }));
+
+      res.json({
+        nodes,
+        edges,
+        meta: {
+          totalSymbols: nodes.length,
+          totalEdges: edges.length,
+          functions: nodes.filter(n => n.kind === 'function').length,
+          classes: nodes.filter(n => n.kind === 'class').length,
+          methods: nodes.filter(n => n.kind === 'method').length,
+          interfaces: nodes.filter(n => n.kind === 'interface').length,
+          files: nodes.filter(n => n.kind === 'file').length,
+          folders: nodes.filter(n => n.kind === 'folder').length,
+        },
+      });
+    } catch (err) {
+      res.status(500).json({ error: 'Query error', message: (err as Error).message });
+    }
+  });
+
+  // GET /api/code-graph/files?repo= — file tree structure
+  app.get('/api/code-graph/files', (req: Request, res: Response) => {
+    const r = (req.query.repo as string) || repo;
+    try {
+      const db = getDb();
+      const files = db.prepare(`
+        SELECT file_path,
+          (SELECT COUNT(*) FROM symbols s WHERE s.repo = f.repo AND s.file_path = f.file_path AND s.kind NOT IN ('file','folder')) as symbol_count
+        FROM symbols f WHERE f.repo = ? AND f.kind = 'file' ORDER BY f.file_path
+      `).all(r) as Array<{ file_path: string; symbol_count: number }>;
+      res.json({ files });
+    } catch (err) {
+      res.status(500).json({ error: 'Query error', message: (err as Error).message });
+    }
+  });
+
+  // GET /api/code-graph/file-content?repo=&path= — full file content
+  app.get('/api/code-graph/file-content', (req: Request, res: Response) => {
+    const filePath = req.query.path as string;
+    if (!filePath) { res.status(400).json({ error: 'path required' }); return; }
+    try {
+      const fullPath = join(process.cwd(), filePath);
+      const content = readFileSync(fullPath, 'utf-8');
+      const r = (req.query.repo as string) || repo;
+      const db = getDb();
+      const symbols = db.prepare(`
+        SELECT name, kind, start_line, end_line FROM symbols
+        WHERE repo = ? AND file_path = ? AND kind NOT IN ('file','folder')
+        ORDER BY start_line
+      `).all(r, filePath) as Array<{ name: string; kind: string; start_line: number; end_line: number }>;
+      res.json({ filePath, content, symbols });
+    } catch (err) {
+      res.status(500).json({ error: 'File read error', message: (err as Error).message });
+    }
+  });
+
+  // GET /api/code-graph/symbol?repo=&id=
+  app.get('/api/code-graph/symbol', (req: Request, res: Response) => {
+    const r = (req.query.repo as string) || repo;
+    const symbolId = req.query.id as string;
+    if (!symbolId) { res.status(400).json({ error: 'id is required' }); return; }
+    try {
+      const db = getDb();
+      const sym = db.prepare('SELECT * FROM symbols WHERE id = ? AND repo = ?').get(symbolId, r) as any;
+      if (!sym) { res.status(404).json({ error: 'Symbol not found' }); return; }
+
+      const callers = db.prepare(`
+        SELECT s.id, s.name, s.kind, s.file_path as filePath, r.confidence
+        FROM symbol_refs r JOIN symbols s ON s.id = r.source_id
+        WHERE r.target_id = ? AND r.type = 'calls'
+        ORDER BY r.confidence DESC LIMIT 20
+      `).all(symbolId) as any[];
+
+      const callees = db.prepare(`
+        SELECT s.id, s.name, s.kind, s.file_path as filePath, r.confidence
+        FROM symbol_refs r JOIN symbols s ON s.id = r.target_id
+        WHERE r.source_id = ? AND r.type = 'calls'
+        ORDER BY r.confidence DESC LIMIT 20
+      `).all(symbolId) as any[];
+
+      // Always read from file with 20-line context above and below
+      let content = null;
+      if (sym.file_path && sym.start_line > 0) {
+        try {
+          const fullPath = join(process.cwd(), sym.file_path);
+          const fileContent = readFileSync(fullPath, 'utf-8');
+          const lines = fileContent.split('\n');
+          // Show 20 lines before + the symbol + 20 lines after
+          const contextBefore = 20;
+          const contextAfter = 20;
+          const start = Math.max(0, sym.start_line - 1 - contextBefore);
+          const symEnd = sym.end_line > 9000 ? lines.length : sym.end_line;
+          const end = Math.min(lines.length, symEnd + contextAfter);
+          content = lines.slice(start, end).join('\n');
+          if (content.length > 5000) content = content.slice(0, 5000) + '\n// ... truncated';
+          // Store the actual start line number for the context window
+          (sym as any)._contextStartLine = start + 1;
+        } catch { /* file not accessible */ }
+      }
+
+      res.json({
+        symbol: {
+          id: sym.id, name: sym.name, kind: sym.kind, filePath: sym.file_path,
+          startLine: sym.start_line, endLine: sym.end_line,
+          isExported: !!sym.is_exported, paramCount: sym.parameter_count,
+          returnType: sym.return_type, isAsync: !!sym.is_async,
+          content,
+          contextStartLine: (sym as any)._contextStartLine ?? sym.start_line,
+        },
+        callers,
+        callees,
+        callerCount: callers.length,
+        calleeCount: callees.length,
+      });
+    } catch (err) {
+      res.status(500).json({ error: 'Query error', message: (err as Error).message });
+    }
+  });
+
+  // GET /api/file-owners?repo=&file_path=
+  app.get('/api/file-owners', async (req: Request, res: Response) => {
+    const r = (req.query.repo as string) || repo;
+    const file_path = req.query.file_path as string;
+    if (!file_path) { res.status(400).json({ error: 'file_path is required' }); return; }
+    try {
+      const result = await sendToDaemon('get_file_owners', { repo: r, file_path });
+      res.json(result);
+    } catch (err) {
+      res.status(503).json({ error: 'Daemon unavailable', message: (err as Error).message });
+    }
+  });
+}
