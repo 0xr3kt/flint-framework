@@ -238,7 +238,7 @@ function App() {
             {/* ── List Views ── */}
             {active === 'team' && (
               <ScrollArea className="h-full">
-                <div className="mx-auto max-w-3xl px-6 py-5">
+                <div className="mx-auto max-w-6xl px-6 py-5">
                   {!hasToken && data.prs.length === 0 ? (
                     <GitHubPrompt />
                   ) : (
@@ -250,7 +250,12 @@ function App() {
                             ` + ${data.prs.filter((p) => p.is_stale).length} stale`}
                         </p>
                       </div>
-                      <PRList prs={data.prs} conflicts={data.conflicts} />
+                      <PRList
+                        prs={data.prs}
+                        conflicts={data.conflicts}
+                        activity={data.activity}
+                        onOpenConflicts={() => setActive('conflicts')}
+                      />
                     </>
                   )}
                 </div>
@@ -259,7 +264,7 @@ function App() {
 
             {active === 'conflicts' && (
               <ScrollArea className="h-full">
-                <div className="mx-auto max-w-3xl px-6 py-5">
+                <div className="mx-auto max-w-6xl px-6 py-5">
                   {!hasToken && data.conflicts.length === 0 ? (
                     <GitHubPrompt />
                   ) : (
@@ -280,7 +285,7 @@ function App() {
 
             {active === 'hotmap' && (
               <ScrollArea className="h-full">
-                <div className="mx-auto max-w-3xl px-6 py-5">
+                <div className="mx-auto max-w-6xl px-6 py-5">
                   {!hasToken && data.hotmap.length === 0 ? (
                     <GitHubPrompt />
                   ) : (
@@ -297,7 +302,7 @@ function App() {
 
             {active === 'decisions' && (
               <ScrollArea className="h-full">
-                <div className="mx-auto max-w-3xl px-6 py-5">
+                <div className="mx-auto max-w-6xl px-6 py-5">
                   {!hasToken && data.decisions.length === 0 ? (
                     <GitHubPrompt />
                   ) : (
@@ -309,7 +314,10 @@ function App() {
                             : `${data.decisions.length} decision${data.decisions.length !== 1 ? 's' : ''} from PR bodies`}
                         </p>
                       </div>
-                      <DecisionsPanel decisions={data.decisions} />
+                      <DecisionsPanel
+                        decisions={data.decisions}
+                        onDecisionAction={data.updateDecisionStatus}
+                      />
                     </>
                   )}
                 </div>

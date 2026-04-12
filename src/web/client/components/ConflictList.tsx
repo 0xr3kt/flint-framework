@@ -1,278 +1,300 @@
-import React, { useState } from 'react';
+import React from 'react';
+import { CheckCircle2, GitCompareArrows, ShieldAlert } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { cn } from '@/lib/utils';
-import type { ConflictAlert } from '@/lib/types';
+import type { ConflictAlert, ConflictSeverity } from '@/lib/types';
 
 interface Props {
   conflicts: ConflictAlert[];
 }
 
-type Severity = ConflictAlert['severity'];
-
 const SEVERITY: Record<
-  Severity,
-  { label: string; dot: string; badgeClass: string; bar: string }
+  ConflictSeverity,
+  {
+    label: string;
+    dot: string;
+    badgeClass: string;
+    borderClass: string;
+    panelClass: string;
+    actionClass: string;
+  }
 > = {
   critical: {
     label: 'CRITICAL',
     dot: 'bg-red-500',
-    badgeClass: 'border-red-800/60 bg-red-950/50 text-red-400',
-    bar: 'bg-red-600',
+    badgeClass: 'border-red-800/60 bg-red-950/60 text-red-300',
+    borderClass: 'border-red-800/50',
+    panelClass: 'bg-red-950/12',
+    actionClass: 'border-red-800/40 bg-red-950/30 text-red-200',
   },
   high: {
     label: 'HIGH',
     dot: 'bg-orange-500',
-    badgeClass: 'border-orange-800/60 bg-orange-950/50 text-orange-400',
-    bar: 'bg-orange-500',
+    badgeClass: 'border-orange-800/60 bg-orange-950/60 text-orange-300',
+    borderClass: 'border-orange-800/50',
+    panelClass: 'bg-orange-950/12',
+    actionClass: 'border-orange-800/40 bg-orange-950/30 text-orange-200',
   },
   medium: {
-    label: 'MED',
+    label: 'MEDIUM',
     dot: 'bg-yellow-500',
-    badgeClass: 'border-yellow-800/60 bg-yellow-950/50 text-yellow-400',
-    bar: 'bg-yellow-500',
+    badgeClass: 'border-yellow-800/60 bg-yellow-950/60 text-yellow-300',
+    borderClass: 'border-yellow-800/50',
+    panelClass: 'bg-yellow-950/10',
+    actionClass: 'border-yellow-800/40 bg-yellow-950/30 text-yellow-200',
   },
   low: {
     label: 'LOW',
     dot: 'bg-zinc-500',
-    badgeClass: 'border-border bg-muted text-muted-foreground',
-    bar: 'bg-zinc-600',
+    badgeClass: 'border-zinc-800 bg-zinc-900/80 text-zinc-400',
+    borderClass: 'border-zinc-800',
+    panelClass: 'bg-zinc-900/50',
+    actionClass: 'border-zinc-800 bg-zinc-900/70 text-zinc-300',
   },
 };
 
+const AVATAR_COLORS = [
+  'bg-cyan-700',
+  'bg-orange-700',
+  'bg-emerald-700',
+  'bg-red-700',
+  'bg-indigo-700',
+  'bg-teal-700',
+  'bg-fuchsia-700',
+  'bg-sky-700',
+];
+
+function avatarColor(login: string): string {
+  let hash = 0;
+  for (let i = 0; i < login.length; i++) hash = (hash * 31 + login.charCodeAt(i)) >>> 0;
+  return AVATAR_COLORS[hash % AVATAR_COLORS.length]!;
+}
+
+function Avatar({ login }: { login: string }) {
+  const initials = login.slice(0, 2).toUpperCase();
+  return (
+    <div
+      className={cn(
+        'flex size-8 flex-shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white',
+        avatarColor(login),
+      )}
+    >
+      {initials}
+    </div>
+  );
+}
+
 function timeAgo(ts: number): string {
-  const secs = Math.floor(Date.now() / 1000) - ts;
+  const secs = Math.max(0, Math.floor(Date.now() / 1000) - ts);
   if (secs < 60) return `${secs}s ago`;
   if (secs < 3600) return `${Math.floor(secs / 60)}m ago`;
   if (secs < 86400) return `${Math.floor(secs / 3600)}h ago`;
   return `${Math.floor(secs / 86400)}d ago`;
 }
 
-function parseField(raw: string | string[]): string[] {
-  if (Array.isArray(raw)) return raw;
-  try { return JSON.parse(raw) as string[]; } catch { return []; }
+function recommendedAction(conflict: ConflictAlert): string {
+  const reasonText = (conflict.reasons ?? []).join(' ').toLowerCase();
+  const mergeReady = reasonText.includes('approved') || reasonText.includes('passing ci');
+  const hasDraft = reasonText.includes('draft');
+
+  switch (conflict.severity) {
+    case 'critical':
+      return mergeReady
+        ? 'Coordinate immediately — both PRs look merge-ready and will block each other.'
+        : 'Coordinate immediately — shared files and timing make this a likely merge blocker.';
+    case 'high':
+      return hasDraft
+        ? 'Review shared files before merge — one side is still draft, but overlap is real.'
+        : 'Review shared files before merging either PR.';
+    case 'medium':
+      return 'Heads up — monitor these files and recheck before review or merge.';
+    default:
+      return hasDraft
+        ? 'Low risk for now — one side is draft, but keep an eye on the shared paths.'
+        : 'Low risk — shared paths exist, but timing suggests this can wait.';
+  }
 }
 
-function ConflictRow({ conflict }: { conflict: ConflictAlert }) {
-  const [expanded, setExpanded] = useState(false);
-  const cfg = SEVERITY[conflict.severity];
-  const files = parseField(conflict.shared_files);
-  const reasons = conflict.reasons ? parseField(conflict.reasons) : [];
+function SummaryDot({
+  severity,
+  count,
+}: {
+  severity: ConflictSeverity;
+  count: number;
+}) {
+  if (count === 0) return null;
+
+  return (
+    <div className="inline-flex items-center gap-2 rounded-full border border-zinc-800 bg-zinc-900/70 px-3 py-1 text-xs text-zinc-400">
+      <span className={cn('size-2 rounded-full', SEVERITY[severity].dot)} />
+      <span>
+        {count} {severity}
+      </span>
+    </div>
+  );
+}
+
+function ConflictCard({ conflict }: { conflict: ConflictAlert }) {
+  const config = SEVERITY[conflict.severity];
 
   return (
     <Card
       className={cn(
-        'cursor-pointer gap-0 overflow-hidden rounded-lg py-0 transition-colors hover:bg-accent/20',
-        expanded && 'bg-accent/10'
+        'gap-0 overflow-hidden border py-0',
+        config.borderClass,
+        config.panelClass,
       )}
-      onClick={() => setExpanded((v) => !v)}
     >
-      <CardContent className="flex items-center gap-3 px-3 py-3">
-        {/* Severity */}
-        <div className="flex flex-shrink-0 items-center gap-2">
-          <div className={cn('size-2 rounded-full', cfg.dot)} />
-          <Badge
-            variant="outline"
-            className={cn('px-1.5 py-0 text-[10px] font-bold', cfg.badgeClass)}
-          >
-            {cfg.label}
-          </Badge>
-        </div>
+      <CardContent className="px-4 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline" className={cn('px-2.5 py-1 text-[11px] font-bold tracking-[0.16em]', config.badgeClass)}>
+                {config.label}
+              </Badge>
+              <span className="text-[11px] uppercase tracking-[0.18em] text-zinc-600">
+                Detected {timeAgo(conflict.detected_at)}
+              </span>
+            </div>
 
-        {/* Authors + branches */}
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1">
-            <span className="text-sm font-medium text-foreground">
-              @{conflict.author_a}
-            </span>
-            <svg
-              className="size-3 flex-shrink-0 text-muted-foreground"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"
-              />
-            </svg>
-            <span className="text-sm font-medium text-foreground">
-              @{conflict.author_b}
-            </span>
-          </div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-1">
-            <span className="font-mono text-xs text-muted-foreground">
-              {conflict.branch_a}
-            </span>
-            <span className="text-xs text-muted-foreground/50">vs</span>
-            <span className="font-mono text-xs text-muted-foreground">
-              {conflict.branch_b}
-            </span>
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2">
+                <Avatar login={conflict.author_a} />
+                <span className="text-sm font-semibold text-zinc-100">@{conflict.author_a}</span>
+              </div>
+              <GitCompareArrows className="size-4 text-zinc-600" />
+              <div className="flex items-center gap-2">
+                <Avatar login={conflict.author_b} />
+                <span className="text-sm font-semibold text-zinc-100">@{conflict.author_b}</span>
+              </div>
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+              <span className="rounded bg-zinc-950/80 px-2 py-1 font-mono text-zinc-300">{conflict.branch_a}</span>
+              <span>vs</span>
+              <span className="rounded bg-zinc-950/80 px-2 py-1 font-mono text-zinc-300">{conflict.branch_b}</span>
+              <span className="text-zinc-700">·</span>
+              <span className="font-mono text-cyan-400">PR #{conflict.pr_number_a}</span>
+              <span className="text-zinc-700">↔</span>
+              <span className="font-mono text-cyan-400">PR #{conflict.pr_number_b}</span>
+            </div>
           </div>
         </div>
 
-        {/* Meta */}
-        <div className="flex flex-shrink-0 flex-col items-end gap-1">
-          <span className="text-xs text-muted-foreground">
-            {files.length} file{files.length !== 1 ? 's' : ''}
-          </span>
-          <span className="text-xs text-muted-foreground/60">
-            {timeAgo(conflict.detected_at)}
-          </span>
-        </div>
+        <Separator className="my-4 bg-zinc-800/80" />
 
-        {/* Chevron */}
-        <svg
-          className={cn(
-            'size-4 flex-shrink-0 text-muted-foreground/50 transition-transform duration-200',
-            expanded && 'rotate-180'
-          )}
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth={2}
-            d="M19 9l-7 7-7-7"
-          />
-        </svg>
-      </CardContent>
-
-      {expanded && (
-        <>
-          <Separator />
-          <CardContent className="px-3 py-3">
-            <p className="mb-2 text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">
-              Contested files
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+          <div>
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-500">
+              Shared Files
             </p>
-            <div className="space-y-1">
-              {files.map((f) => (
-                <div key={f} className="flex items-center gap-2">
-                  <div
-                    className={cn(
-                      'h-4 w-1 flex-shrink-0 rounded-sm',
-                      cfg.bar
-                    )}
-                  />
-                  <span className="font-mono text-xs text-foreground/80">
-                    {f}
-                  </span>
+            <div className="space-y-1.5">
+              {conflict.shared_files.map((file) => (
+                <div
+                  key={file}
+                  className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 font-mono text-xs text-zinc-300"
+                >
+                  {file}
                 </div>
               ))}
             </div>
+          </div>
 
-            {reasons.length > 0 && (
-              <div className="mt-3 border-t border-border pt-3">
-                <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">
-                  Why
-                </p>
-                <ul className="space-y-1">
-                  {reasons.map((r, i) => (
-                    <li key={i} className="flex items-start gap-2 text-xs text-muted-foreground/80">
-                      <span className="mt-1 block size-1 flex-shrink-0 rounded-full bg-muted-foreground/40" />
-                      {r}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+          <div>
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-500">
+              Why This Matters
+            </p>
+            <ul className="space-y-2">
+              {(conflict.reasons ?? []).map((reason, index) => (
+                <li key={`${conflict.id}-${index}`} className="flex items-start gap-2 text-sm text-zinc-300">
+                  <span className={cn('mt-1.5 size-1.5 rounded-full', config.dot)} />
+                  <span>{reason}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
 
-            <div className="mt-3 grid grid-cols-2 gap-4 border-t border-border pt-3">
-              <div>
-                <p className="font-mono text-[10px] uppercase tracking-wide text-muted-foreground/60">
-                  PR #{conflict.pr_number_a}
-                </p>
-                <p className="mt-0.5 font-mono text-xs text-muted-foreground">
-                  {conflict.branch_a}
-                </p>
-              </div>
-              <div>
-                <p className="font-mono text-[10px] uppercase tracking-wide text-muted-foreground/60">
-                  PR #{conflict.pr_number_b}
-                </p>
-                <p className="mt-0.5 font-mono text-xs text-muted-foreground">
-                  {conflict.branch_b}
-                </p>
+        <div className={cn('mt-4 rounded-xl border px-3 py-3', config.actionClass)}>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.18em]">Recommended Action</p>
+          <p className="mt-1 text-sm">{recommendedAction(conflict)}</p>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function EmptyState() {
+  return (
+    <div className="rounded-2xl border border-emerald-800/30 bg-emerald-950/10 px-6 py-10 text-center">
+      <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-emerald-950/40">
+        <CheckCircle2 className="size-7 text-emerald-400" />
+      </div>
+      <p className="mt-4 text-base font-semibold text-emerald-300">No conflicts detected</p>
+      <p className="mt-1 text-sm text-zinc-500">All PRs touch different files right now.</p>
+
+      <div className="mx-auto mt-6 max-w-md rounded-xl border border-zinc-800 bg-zinc-950/80 px-4 py-4">
+        <div className="flex items-center justify-between text-[11px] uppercase tracking-[0.18em] text-zinc-600">
+          <span>PR lanes</span>
+          <span>non-overlapping</span>
+        </div>
+        <div className="mt-4 space-y-3">
+          {[0, 1, 2].map((row) => (
+            <div key={row} className="flex items-center gap-3">
+              <span className="size-2 rounded-full bg-emerald-500" />
+              <div className="h-2 flex-1 rounded-full bg-zinc-900">
+                <div
+                  className="h-full rounded-full bg-cyan-500/70"
+                  style={{ width: `${55 + row * 10}%` }}
+                />
               </div>
             </div>
-          </CardContent>
-        </>
-      )}
-    </Card>
+          ))}
+        </div>
+      </div>
+    </div>
   );
 }
 
 export function ConflictList({ conflicts }: Props) {
   const sorted = [...conflicts].sort((a, b) => {
-    const order: Record<Severity, number> = {
-      critical: 0,
-      high: 1,
-      medium: 2,
-      low: 3,
-    };
-    return order[a.severity] - order[b.severity];
+    const severityDelta = ['critical', 'high', 'medium', 'low'].indexOf(a.severity)
+      - ['critical', 'high', 'medium', 'low'].indexOf(b.severity);
+    if (severityDelta !== 0) return severityDelta;
+    return b.detected_at - a.detected_at;
   });
 
-  const counts = (
-    ['critical', 'high', 'medium', 'low'] as Severity[]
-  ).map((s) => ({ severity: s, count: conflicts.filter((c) => c.severity === s).length }));
+  const counts = {
+    critical: conflicts.filter((conflict) => conflict.severity === 'critical').length,
+    high: conflicts.filter((conflict) => conflict.severity === 'high').length,
+    medium: conflicts.filter((conflict) => conflict.severity === 'medium').length,
+    low: conflicts.filter((conflict) => conflict.severity === 'low').length,
+  };
 
   if (conflicts.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
-        <svg
-          className="mb-3 size-8 opacity-30"
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth={1.5}
-            d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-          />
-        </svg>
-        <p className="text-sm">No conflicts detected</p>
-        <p className="mt-1 text-xs opacity-60">
-          All open PRs are touching different files
-        </p>
-      </div>
-    );
+    return <EmptyState />;
   }
 
   return (
-    <div className="space-y-3">
-      {/* Summary row */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        {counts.map(
-          ({ severity, count }) =>
-            count > 0 && (
-              <Badge
-                key={severity}
-                variant={severity === 'critical' ? 'destructive' : 'outline'}
-                className={cn(
-                  severity !== 'critical' && SEVERITY[severity].badgeClass
-                )}
-              >
-                {count} {severity}
-              </Badge>
-            )
-        )}
-        <span className="ml-auto text-xs text-muted-foreground/50">
-          click to expand
-        </span>
+    <div className="space-y-4">
+      <div className="rounded-xl border border-zinc-800 bg-zinc-900/45 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-zinc-500">
+            <ShieldAlert className="size-3.5" />
+            <span>Severity Mix</span>
+          </div>
+          <SummaryDot severity="critical" count={counts.critical} />
+          <SummaryDot severity="high" count={counts.high} />
+          <SummaryDot severity="medium" count={counts.medium} />
+          <SummaryDot severity="low" count={counts.low} />
+        </div>
       </div>
 
-      {/* Conflict rows */}
-      <div className="space-y-2">
-        {sorted.map((c) => (
-          <ConflictRow key={c.id} conflict={c} />
+      <div className="space-y-3">
+        {sorted.map((conflict) => (
+          <ConflictCard key={conflict.id} conflict={conflict} />
         ))}
       </div>
     </div>

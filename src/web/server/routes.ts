@@ -5,8 +5,19 @@ import { sendToDaemon } from '../../mcp/daemon-client.js';
 import { getDb } from '../../db/index.js';
 import { getPullRequests } from '../../db/queries/pull_requests.js';
 import { getFileDetail } from '../../db/queries/file_detail.js';
+import { acceptDecision, dismissDecision } from '../../db/queries/harvested_decisions.js';
 import { getFileSymbols, getCallersOf, getCallerCount } from '../../code-intel/storage.js';
 import { parseGitLog, parseGitBranches, getRepoStats } from '../../git/local-activity.js';
+
+function parseJsonArray(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === 'string') : [];
+  } catch {
+    return [];
+  }
+}
 
 export function registerRoutes(app: Express, repo: string): void {
   // GET /api/status
@@ -48,7 +59,30 @@ export function registerRoutes(app: Express, repo: string): void {
     try {
       const db = getDb();
       const prs = getPullRequests(db, r, 'open');
-      res.json({ prs });
+      const fileRows = db.prepare(`
+        SELECT pr_number, COUNT(*) as file_count, json_group_array(file_path) as files_json
+        FROM file_touch_index
+        WHERE repo = ?
+        GROUP BY pr_number
+      `).all(r) as Array<{ pr_number: number; file_count: number; files_json: string | null }>;
+
+      const filesByPr = new Map(
+        fileRows.map((row) => [
+          row.pr_number,
+          {
+            file_count: row.file_count,
+            files_touched: parseJsonArray(row.files_json),
+          },
+        ]),
+      );
+
+      res.json({
+        prs: prs.map((pr) => ({
+          ...pr,
+          file_count: filesByPr.get(pr.pr_number)?.file_count ?? 0,
+          files_touched: filesByPr.get(pr.pr_number)?.files_touched ?? [],
+        })),
+      });
     } catch (err) {
       res.status(500).json({ error: 'DB error', message: (err as Error).message });
     }
@@ -117,10 +151,98 @@ export function registerRoutes(app: Express, repo: string): void {
   app.get('/api/decisions', async (req: Request, res: Response) => {
     const r = (req.query.repo as string) || repo;
     try {
-      const result = await sendToDaemon('get_harvested_decisions', { repo: r });
-      res.json(result);
+      const db = getDb();
+      const decisions = db.prepare(`
+        SELECT id, repo, pr_number, title, body, detected_at, accepted
+        FROM harvested_decisions
+        WHERE repo = ? AND accepted >= 0
+        ORDER BY accepted ASC, detected_at DESC
+        LIMIT 100
+      `).all(r) as Array<{
+        id: string;
+        repo: string;
+        pr_number: number;
+        title: string;
+        body: string;
+        detected_at: number;
+        accepted: -1 | 0 | 1;
+      }>;
+
+      const relatedFilesRows = db.prepare(`
+        SELECT pr_number, json_group_array(file_path) as files_json
+        FROM file_touch_index
+        WHERE repo = ?
+        GROUP BY pr_number
+      `).all(r) as Array<{ pr_number: number; files_json: string | null }>;
+
+      const relatedFilesByPr = new Map(
+        relatedFilesRows.map((row) => [row.pr_number, parseJsonArray(row.files_json)]),
+      );
+
+      res.json({
+        decisions: decisions.map((decision) => ({
+          ...decision,
+          related_files: relatedFilesByPr.get(decision.pr_number) ?? [],
+        })),
+      });
     } catch (err) {
-      res.status(503).json({ error: 'Daemon unavailable', message: (err as Error).message });
+      res.status(500).json({ error: 'DB error', message: (err as Error).message });
+    }
+  });
+
+  // POST /api/decisions/:id
+  app.post('/api/decisions/:id', (req: Request, res: Response) => {
+    const id = Array.isArray(req.params.id) ? req.params.id[0] ?? '' : req.params.id ?? '';
+    const action = req.body?.action as 'accept' | 'dismiss' | undefined;
+
+    if (!id) {
+      res.status(400).json({ error: 'id is required' });
+      return;
+    }
+    if (action !== 'accept' && action !== 'dismiss') {
+      res.status(400).json({ error: 'action must be "accept" or "dismiss"' });
+      return;
+    }
+
+    try {
+      const db = getDb();
+      if (action === 'accept') acceptDecision(db, id);
+      if (action === 'dismiss') dismissDecision(db, id);
+
+      const decision = db.prepare(`
+        SELECT id, repo, pr_number, title, body, detected_at, accepted
+        FROM harvested_decisions
+        WHERE id = ?
+      `).get(id) as {
+        id: string;
+        repo: string;
+        pr_number: number;
+        title: string;
+        body: string;
+        detected_at: number;
+        accepted: -1 | 0 | 1;
+      } | undefined;
+
+      if (!decision) {
+        res.status(404).json({ error: 'Decision not found' });
+        return;
+      }
+
+      const relatedFiles = db.prepare(`
+        SELECT json_group_array(file_path) as files_json
+        FROM file_touch_index
+        WHERE repo = ? AND pr_number = ?
+      `).get(decision.repo, decision.pr_number) as { files_json: string | null } | undefined;
+
+      res.json({
+        ok: true,
+        decision: {
+          ...decision,
+          related_files: parseJsonArray(relatedFiles?.files_json ?? null),
+        },
+      });
+    } catch (err) {
+      res.status(500).json({ error: 'DB error', message: (err as Error).message });
     }
   });
 
@@ -459,7 +581,7 @@ export function registerRoutes(app: Express, repo: string): void {
     const days = _req.query.days ? parseInt(_req.query.days as string) : 30;
     try {
       const branches = parseGitBranches(process.cwd());
-      const stats = getRepoStats(process.cwd());
+      const stats = getRepoStats(process.cwd(), days);
 
       // Try GitHub API commits from daemon DB first (shows ALL teammates)
       let commits: ReturnType<typeof parseGitLog>;

@@ -153,12 +153,12 @@ export function getCurrentBranch(repoPath: string): string {
   return git('rev-parse --abbrev-ref HEAD', repoPath) || 'main';
 }
 
-export function getRepoStats(repoPath: string): {
+export function getRepoStats(repoPath: string, days = 30): {
   total_commits_30d: number;
   contributors_30d: string[];
   most_active_dirs: Array<{ dir: string; commit_count: number }>;
 } {
-  const commits = parseGitLog(repoPath, 30);
+  const commits = parseGitLog(repoPath, days);
 
   const contributors = new Set<string>();
   const dirCounts = new Map<string, number>();
