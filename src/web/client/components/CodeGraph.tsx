@@ -59,12 +59,97 @@ export default function CodeGraph({ repo }: { repo: string }) {
   const hlNodes = useRef(new Set<string>());
   const hlLinks = useRef(new Set<GLink>());
 
+  // Search
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<CGNode[]>([]);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+
   // File tree
   const [fileTree, setFileTree] = useState<FileTreeEntry[]>([]);
   const [treeOpen, setTreeOpen] = useState(true);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
   // File viewer (right card)
   const [viewingFile, setViewingFile] = useState<FileViewerData | null>(null);
+
+  // Search logic
+  useEffect(() => {
+    if (!searchQuery.trim() || !data) { setSearchResults([]); return; }
+    const q = searchQuery.toLowerCase();
+    const results = data.nodes.filter(n =>
+      n.name.toLowerCase().includes(q) ||
+      n.filePath.toLowerCase().includes(q) ||
+      n.kind.toLowerCase().includes(q)
+    ).slice(0, 20);
+    setSearchResults(results);
+  }, [searchQuery, data]);
+
+  // Ctrl+F / Cmd+F to open search
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
+        e.preventDefault();
+        setSearchOpen(true);
+        setTimeout(() => searchRef.current?.focus(), 50);
+      }
+      if (e.key === 'Escape') {
+        setSearchOpen(false);
+        setSearchQuery('');
+        setSearchResults([]);
+        // Clear search highlights
+        hlNodes.current.clear();
+        hlLinks.current.clear();
+        graphRef.current?.nodeColor(graphRef.current.nodeColor());
+        graphRef.current?.linkColor(graphRef.current.linkColor());
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  function navigateToNode(node: CGNode) {
+    const g = graphRef.current;
+    if (!g) return;
+    const { nodes } = g.graphData();
+    const gNode = nodes.find((n: GNode) => n.id === node.id);
+    if (gNode) {
+      // Highlight this node and its neighbors
+      hlNodes.current.clear();
+      hlLinks.current.clear();
+      hlNodes.current.add(gNode.id);
+      const { links } = g.graphData();
+      for (const l of links) {
+        const s = typeof l.source === 'string' ? l.source : (l.source as GNode).id;
+        const t = typeof l.target === 'string' ? l.target : (l.target as GNode).id;
+        if (s === gNode.id || t === gNode.id) {
+          hlNodes.current.add(s);
+          hlNodes.current.add(t);
+        }
+      }
+      g.centerAt(gNode.x ?? 0, gNode.y ?? 0, 600);
+      g.zoom(4, 600);
+      g.nodeColor(g.nodeColor());
+      g.linkColor(g.linkColor());
+    }
+    setSelected(node);
+    setViewingFile(null);
+    setSearchOpen(false);
+    setSearchQuery('');
+  }
+
+  function highlightAllMatches() {
+    const g = graphRef.current;
+    if (!g || searchResults.length === 0) return;
+    hlNodes.current.clear();
+    hlLinks.current.clear();
+    for (const r of searchResults) hlNodes.current.add(r.id);
+    g.nodeColor(g.nodeColor());
+    g.linkColor(g.linkColor());
+  }
+
+  useEffect(() => {
+    if (searchResults.length > 0 && searchQuery.trim()) highlightAllMatches();
+  }, [searchResults]);
 
   useEffect(() => {
     let c = false;
@@ -291,8 +376,49 @@ export default function CodeGraph({ repo }: { repo: string }) {
       {/* Top bar */}
       <div className="absolute left-3 top-3 z-10 flex items-center gap-2">
         <button onClick={() => setShowSettings(s => !s)} className={cn('rounded border border-zinc-800 bg-zinc-950/90 px-2 py-1 font-mono text-[10px] backdrop-blur-sm', showSettings ? 'bg-zinc-800 text-zinc-200' : 'text-zinc-500 hover:text-zinc-300')}>settings</button>
+        <button onClick={() => { setSearchOpen(s => !s); setTimeout(() => searchRef.current?.focus(), 50); }} className={cn('rounded border border-zinc-800 bg-zinc-950/90 px-2 py-1 font-mono text-[10px] backdrop-blur-sm', searchOpen ? 'bg-zinc-800 text-zinc-200' : 'text-zinc-500 hover:text-zinc-300')}>
+          search <span className="text-zinc-700 ml-1">⌘F</span>
+        </button>
         {data && <span className="font-mono text-[10px] text-zinc-600">{data.meta.totalSymbols} symbols · {data.meta.totalEdges} edges</span>}
       </div>
+
+      {/* Search panel */}
+      {searchOpen && (
+        <div className="absolute left-3 top-12 z-30 w-80 rounded-lg border border-zinc-800 bg-zinc-950/95 backdrop-blur-sm overflow-hidden">
+          <div className="flex items-center gap-2 border-b border-zinc-800/50 px-3 py-2">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#71717a" strokeWidth="2" strokeLinecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+            <input
+              ref={searchRef}
+              type="text"
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter' && searchResults.length > 0) navigateToNode(searchResults[0]!); if (e.key === 'Escape') { setSearchOpen(false); setSearchQuery(''); } }}
+              placeholder="Search symbols, files..."
+              className="flex-1 bg-transparent font-mono text-xs text-zinc-200 placeholder-zinc-600 outline-none"
+              autoFocus
+            />
+            {searchResults.length > 0 && <span className="font-mono text-[10px] text-zinc-500">{searchResults.length} found</span>}
+          </div>
+          {searchResults.length > 0 && (
+            <div className="max-h-72 overflow-y-auto">
+              {searchResults.map(node => (
+                <button
+                  key={node.id}
+                  onClick={() => navigateToNode(node)}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-zinc-800/40 transition-colors"
+                >
+                  <span className="flex-shrink-0 rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[9px] uppercase text-zinc-500">{KIND_ICON[node.kind] ?? node.kind}</span>
+                  <span className="font-mono text-xs text-zinc-200 truncate">{node.name}</span>
+                  <span className="ml-auto font-mono text-[10px] text-zinc-600 truncate max-w-[140px]">{shortPath(node.filePath)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {searchQuery && searchResults.length === 0 && (
+            <div className="px-3 py-3 text-center font-mono text-[10px] text-zinc-600">No matches</div>
+          )}
+        </div>
+      )}
 
       {showSettings && (
         <div className="absolute left-3 top-12 z-20 w-52 rounded-lg border border-zinc-800 bg-zinc-950/95 px-3 py-3 backdrop-blur-sm">

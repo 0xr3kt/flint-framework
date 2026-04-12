@@ -137,9 +137,10 @@ export function registerRoutes(app: Express, repo: string): void {
     }
   });
 
-  // GET /api/atlas/overlay?repo= — PR files + conflicts for atlas overlay
-  app.get('/api/atlas/overlay', (req: Request, res: Response) => {
+  // GET /api/atlas/overlay?repo=&hours= — PR files + conflicts + recent commits for atlas overlay
+  app.get('/api/atlas/overlay', async (req: Request, res: Response) => {
     const r = (req.query.repo as string) || repo;
+    const hours = Math.min(Math.max(parseInt(req.query.hours as string) || 4, 1), 720); // 1h to 30d, default 4h
     try {
       const db = getDb();
 
@@ -184,9 +185,59 @@ export function registerRoutes(app: Express, repo: string): void {
 
       const totalPrs = new Set(prFiles.map(f => f.pr_number)).size;
 
-      res.json({ pr_files: prFiles, conflicts: conflictFiles, total_prs: totalPrs });
+      // Get recently committed files (actual work on main + branches)
+      let recentFiles: Array<{ file_path: string; author: string; commits: number; last_touched: string }> = [];
+      try {
+        const { execSync } = await import('node:child_process');
+        const raw = execSync(
+          `git log --all --since="${hours} hours ago" --name-only --pretty=format:"COMMIT:%an:%at" --diff-filter=ACDMR`,
+          { encoding: 'utf-8', timeout: 10000, maxBuffer: 2 * 1024 * 1024 }
+        );
+
+        // First pass: collect files per commit to detect bulk commits
+        const commits: Array<{ author: string; ts: number; files: string[] }> = [];
+        let current: { author: string; ts: number; files: string[] } | null = null;
+        for (const line of raw.split('\n')) {
+          if (line.startsWith('COMMIT:')) {
+            if (current) commits.push(current);
+            const parts = line.split(':');
+            current = { author: parts[1] ?? '', ts: parseInt(parts[2] ?? '0'), files: [] };
+          } else if (line.trim() && current) {
+            current.files.push(line.trim());
+          }
+        }
+        if (current) commits.push(current);
+
+        // Second pass: aggregate per file, skipping bulk commits (30+ files)
+        const fileActivity = new Map<string, { authors: Set<string>; commits: number; lastTs: number }>();
+        for (const commit of commits) {
+          if (commit.files.length >= 30) continue; // skip bulk/initial commits
+          for (const fp of commit.files) {
+            let entry = fileActivity.get(fp);
+            if (!entry) { entry = { authors: new Set(), commits: 0, lastTs: 0 }; fileActivity.set(fp, entry); }
+            entry.authors.add(commit.author);
+            entry.commits++;
+            if (commit.ts > entry.lastTs) entry.lastTs = commit.ts;
+          }
+        }
+
+        // For short windows (<=12h), 1 commit is enough; for longer windows require 2+
+        const minCommits = hours <= 12 ? 1 : 2;
+        recentFiles = [...fileActivity.entries()]
+          .filter(([, info]) => info.commits >= minCommits)
+          .sort((a, b) => b[1].commits - a[1].commits)
+          .slice(0, 200)
+          .map(([fp, info]) => ({
+            file_path: fp,
+            author: [...info.authors].join(', '),
+            commits: info.commits,
+            last_touched: new Date(info.lastTs * 1000).toISOString(),
+          }));
+      } catch { /* git not available or not a repo */ }
+
+      res.json({ pr_files: prFiles, conflicts: conflictFiles, total_prs: totalPrs, recent_files: recentFiles });
     } catch (err) {
-      res.json({ pr_files: [], conflicts: [], total_prs: 0 });
+      res.json({ pr_files: [], conflicts: [], total_prs: 0, recent_files: [] });
     }
   });
 

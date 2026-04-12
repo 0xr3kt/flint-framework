@@ -4,6 +4,16 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { App } from './App.js';
 
+// Suppress React dev warnings (key warnings etc) — they clutter the TUI
+for (const method of ['error', 'warn'] as const) {
+  const orig = console[method];
+  console[method] = (...args: unknown[]) => {
+    const msg = String(args[0] ?? '');
+    if (msg.includes('Warning:') || msg.includes('key') || msg.includes('unique')) return;
+    orig.apply(console, args);
+  };
+}
+
 function getRepo(): string {
   const configPath = join(process.cwd(), '.devsync', 'config.json');
   if (!existsSync(configPath)) {

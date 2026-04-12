@@ -267,30 +267,67 @@ function DecisionsTab({ decisions }: { decisions: Decision[] }) {
     <Box flexDirection="column" paddingY={1}>
       <Text bold>{all.length} decision{all.length !== 1 ? 's' : ''}</Text>
       <Text> </Text>
-      {[...byType.entries()].map(([type, items]) => (
-        <Box key={type} flexDirection="column" marginBottom={1}>
-          <Text bold color="cyan">[{type}]</Text>
-          {items.map(d => {
-            const age = d.timestamp
-              ? fmtAge(Math.floor((Date.now() - new Date(d.timestamp).getTime()) / 1000))
-              : '';
-            return (
-              <Box key={d.id} paddingLeft={2} gap={2}>
-                <Text color="white">{d.title}</Text>
-                <Text color="gray" dimColor>@{d.author}  {age}</Text>
-              </Box>
-            );
-          })}
-        </Box>
-      ))}
+      {all.map((d, i) => {
+        const age = d.timestamp
+          ? fmtAge(Math.floor((Date.now() - new Date(d.timestamp).getTime()) / 1000))
+          : '';
+        return (
+          <Box key={`decision-${i}`} paddingLeft={2} gap={2}>
+            <Text color="cyan">[{d.type}]</Text>
+            <Text color="white">{d.title}</Text>
+            <Text color="gray" dimColor>@{d.author}  {age}</Text>
+          </Box>
+        );
+      })}
     </Box>
   );
 }
 
 // ── Tab 5: Context ───────────────────────────────────────────────────────────
 
-function ContextTab({ context, dataAge }: { context: string | null; dataAge: number | null }) {
-  if (!context) {
+type ContextTierKey = 'micro' | 'standard' | 'full';
+const CONTEXT_TIERS: { id: ContextTierKey; label: string; key: string; tokens: string }[] = [
+  { id: 'micro',    label: 'Micro',    key: 'm', tokens: '~200' },
+  { id: 'standard', label: 'Standard', key: 's', tokens: '~1500' },
+  { id: 'full',     label: 'Full',     key: 'f', tokens: '~8000' },
+];
+
+function ContextTab({ repo, isActive }: { repo: string; isActive: boolean }) {
+  const [tier, setTier] = useState<ContextTierKey>('standard');
+  const [content, setContent] = useState<string | null>(null);
+  const [age, setAge] = useState<number | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const fetchTier = useCallback(async (t: ContextTierKey) => {
+    setLoading(true);
+    try {
+      const res = await sendToDaemon<{ content: string; data_age_seconds: number }>('get_context', { repo, tier: t });
+      setContent(res.content);
+      setAge(res.data_age_seconds);
+    } catch {
+      setContent(null);
+    }
+    setLoading(false);
+  }, [repo]);
+
+  useEffect(() => { void fetchTier(tier); }, [tier, fetchTier]);
+
+  useInput((input, key) => {
+    if (!isActive) return;
+    if (input === 'm') setTier('micro');
+    if (input === 's') setTier('standard');
+    if (input === 'f') setTier('full');
+    if (key.leftArrow) {
+      const idx = CONTEXT_TIERS.findIndex(t => t.id === tier);
+      if (idx > 0) setTier(CONTEXT_TIERS[idx - 1]!.id);
+    }
+    if (key.rightArrow) {
+      const idx = CONTEXT_TIERS.findIndex(t => t.id === tier);
+      if (idx < CONTEXT_TIERS.length - 1) setTier(CONTEXT_TIERS[idx + 1]!.id);
+    }
+  }, { isActive });
+
+  if (!content && !loading) {
     return (
       <Box paddingY={2} flexDirection="column">
         <Text color="gray" dimColor>No context generated yet. Waiting for first sync...</Text>
@@ -299,22 +336,56 @@ function ContextTab({ context, dataAge }: { context: string | null; dataAge: num
     );
   }
 
-  const lines = context.split('\n');
+  const lines = (content ?? '').split('\n');
+  const tierInfo = CONTEXT_TIERS.find(t => t.id === tier)!;
 
   return (
     <Box flexDirection="column" paddingY={1}>
-      <Box gap={2} marginBottom={1}>
-        <Text bold>AI Context Summary</Text>
-        {dataAge !== null && <Text color="gray" dimColor>({fmtAge(dataAge)})</Text>}
+      {/* Tier selector */}
+      <Box gap={1} marginBottom={1}>
+        {CONTEXT_TIERS.map(t => (
+          <Text key={t.id} bold={t.id === tier} color={t.id === tier ? 'cyan' : 'gray'} inverse={t.id === tier}>
+            {` ${t.key.toUpperCase()}:${t.label} (${t.tokens}) `}
+          </Text>
+        ))}
+        {loading && <Text color="yellow">loading...</Text>}
+        {!loading && age !== null && <Text color="gray" dimColor>({fmtAge(age)})</Text>}
       </Box>
+
+      {/* Render context markdown */}
       {lines.map((line, i) => {
-        // Simple formatting: lines starting with # are headers, - are bullets
+        if (line.startsWith('<!-- ')) return <Text key={i} color="gray" dimColor>{line}</Text>;
         if (line.startsWith('# ')) return <Text key={i} bold color="cyan">{line.slice(2)}</Text>;
         if (line.startsWith('## ')) return <Text key={i} bold color="white">{line.slice(3)}</Text>;
-        if (line.startsWith('- ')) return <Box key={i} paddingLeft={2}><Text color="white">· {line.slice(2)}</Text></Box>;
+        if (line.startsWith('| ') && line.includes('---')) return <Text key={i} color="gray" dimColor>{line}</Text>;
+        if (line.startsWith('| ')) return <Text key={i} color="white">{line}</Text>;
+        if (line.startsWith('- ')) {
+          // Color-code alert types
+          if (line.includes('CRITICAL')) return <Box key={i} paddingLeft={2}><Text color="red" bold>· {line.slice(2)}</Text></Box>;
+          if (line.includes('HIGH')) return <Box key={i} paddingLeft={2}><Text color="red">· {line.slice(2)}</Text></Box>;
+          if (line.includes('CONFLICT')) return <Box key={i} paddingLeft={2}><Text color="red">· {line.slice(2)}</Text></Box>;
+          if (line.includes('HOT')) return <Box key={i} paddingLeft={2}><Text color="yellow">· {line.slice(2)}</Text></Box>;
+          if (line.includes('DECISION')) return <Box key={i} paddingLeft={2}><Text color="blue">· {line.slice(2)}</Text></Box>;
+          if (line.includes('RECENT')) return <Box key={i} paddingLeft={2}><Text color="green">· {line.slice(2)}</Text></Box>;
+          if (line.includes('BRANCH')) return <Box key={i} paddingLeft={2}><Text color="magenta">· {line.slice(2)}</Text></Box>;
+          return <Box key={i} paddingLeft={2}><Text color="white">· {line.slice(2)}</Text></Box>;
+        }
+        if (line === 'INFERENCE') return <Text key={i} bold color="yellow">INFERENCE</Text>;
+        if (line.startsWith('ALERTS')) return <Text key={i} bold color="white">ALERTS</Text>;
         if (line.trim() === '') return <Text key={i}> </Text>;
         return <Text key={i} color="gray">{line}</Text>;
       })}
+
+      {/* Hint */}
+      <Box marginTop={1}>
+        <Text color="gray" dimColor>
+          <Text color="white">m</Text>/
+          <Text color="white">s</Text>/
+          <Text color="white">f</Text>{' switch tier  '}
+          <Text color="white">←</Text>/
+          <Text color="white">→</Text>{' prev/next'}
+        </Text>
+      </Box>
     </Box>
   );
 }
@@ -693,7 +764,7 @@ export function App({ repo }: AppProps) {
         ) : activeTab === 'decisions' ? (
           <DecisionsTab decisions={d.decisions} />
         ) : activeTab === 'context' ? (
-          <ContextTab context={d.context} dataAge={d.dataAge} />
+          <ContextTab repo={repo} isActive={activeTab === 'context'} />
         ) : activeTab === 'activity' ? (
           <ActivityTab activity={d.activity} presence={d.presence} conflicts={d.conflicts} />
         ) : (
