@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">Flint Framework mark</title>
+  <desc id="desc">Two angular flint stones creating a bright cyan spark.</desc>
+  <rect width="256" height="256" rx="48" fill="#071312"/>
+  <path d="M42 177 88 55l42 71-31 60Z" fill="#f4fffd"/>
+  <path d="m214 177-46-122-42 71 31 60Z" fill="#24ebd9"/>
+  <path d="m128 94 8 24 24 8-24 8-8 24-8-24-24-8 24-8Z" fill="#24ebd9"/>
+  <circle cx="128" cy="126" r="7" fill="#071312"/>
+</svg>
