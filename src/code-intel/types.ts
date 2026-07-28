@@ -17,7 +17,18 @@ export interface SymbolInfo {
   indexedAt: number;
 }
 
-export type SymbolKind = 'function' | 'class' | 'method' | 'interface' | 'type_alias' | 'variable' | 'component' | 'route' | 'file' | 'folder';
+export type SymbolKind =
+  | 'function'
+  | 'class'
+  | 'method'
+  | 'interface'
+  | 'type_alias'
+  | 'variable'
+  | 'component'
+  | 'route'
+  | 'test'
+  | 'file'
+  | 'folder';
 
 export interface SymbolRef {
   id: number;
@@ -29,7 +40,12 @@ export interface SymbolRef {
   resolutionTier: number | null;
 }
 
-export type RefType = 'calls' | 'imports' | 'extends' | 'implements' | 'has_method' | 'has_property' | 'has_file' | 'defines';
+export type RefType =
+  | 'calls' | 'imports' | 'extends' | 'implements'
+  | 'has_method' | 'has_property' | 'has_file' | 'defines'
+  | 'member_of' | 'entry_point_of' | 'accesses'
+  | 'method_overrides' | 'method_implements'
+  | 'handles_route';
 
 export interface ImportEntry {
   repo: string;
@@ -68,6 +84,18 @@ export interface ExtractedSymbol {
   returnType: string | null;
   isAsync: boolean;
   content: string | null;
+}
+
+/**
+ * Indexed source range used to assign call sites to their lexical owner.
+ * Keeping the complete range avoids attributing calls to the nearest
+ * preceding variable or type member.
+ */
+export interface IndexedSymbolRange {
+  id: string;
+  startLine: number;
+  endLine: number;
+  kind: SymbolKind;
 }
 
 export interface NamedBinding {

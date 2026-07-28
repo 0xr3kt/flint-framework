@@ -2,24 +2,24 @@ import { describe, it, expect } from 'vitest';
 import { computePollInterval } from '../sync-loop.js';
 
 describe('computePollInterval — adaptive polling', () => {
-  it('returns 2 min for highly active repos (>10 commits/hour)', () => {
-    expect(computePollInterval(5, 15)).toBe(2 * 60 * 1000);
-    expect(computePollInterval(10, 50)).toBe(2 * 60 * 1000);
+  it('returns 15 seconds for highly active repos (>10 commits/hour)', () => {
+    expect(computePollInterval(5, 15)).toBe(15 * 1000);
+    expect(computePollInterval(10, 50)).toBe(15 * 1000);
   });
 
-  it('returns 5 min for moderately active repos (>1 commit/hour)', () => {
-    expect(computePollInterval(5, 3)).toBe(5 * 60 * 1000);
-    expect(computePollInterval(2, 2)).toBe(5 * 60 * 1000);
+  it('returns 30 seconds for moderately active repos (>1 commit/hour)', () => {
+    expect(computePollInterval(5, 3)).toBe(30 * 1000);
+    expect(computePollInterval(2, 2)).toBe(30 * 1000);
   });
 
-  it('returns 15 min for quiet repos (0 open PRs)', () => {
-    expect(computePollInterval(0, 0)).toBe(15 * 60 * 1000);
-    expect(computePollInterval(0, 0.5)).toBe(15 * 60 * 1000);
+  it('returns 60 seconds for quiet repos (0 open PRs)', () => {
+    expect(computePollInterval(0, 0)).toBe(60 * 1000);
+    expect(computePollInterval(0, 0.5)).toBe(60 * 1000);
   });
 
-  it('returns 10 min for repos with open PRs but low activity', () => {
-    expect(computePollInterval(3, 0)).toBe(10 * 60 * 1000);
-    expect(computePollInterval(8, 0.5)).toBe(10 * 60 * 1000);
+  it('returns 30 seconds for repos with open PRs but low activity', () => {
+    expect(computePollInterval(3, 0)).toBe(30 * 1000);
+    expect(computePollInterval(8, 0.5)).toBe(30 * 1000);
   });
 });
 
@@ -52,6 +52,6 @@ describe('circuit breaker backoff', () => {
 
   it('resets to activity-based interval on success', () => {
     // After success, consecutiveFailures = 0, interval comes from computePollInterval
-    expect(computePollInterval(5, 15)).toBe(2 * 60 * 1000); // active → 2min
+    expect(computePollInterval(5, 15)).toBe(15 * 1000);
   });
 });

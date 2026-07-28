@@ -1,12 +1,153 @@
 import type Database from 'better-sqlite3';
 import { dirname, basename } from 'node:path';
-import type { ExtractedSymbol, ExtractedImport, SymbolInfo } from './types.js';
+import type {
+  ExtractedSymbol,
+  ExtractedImport,
+  IndexedSymbolRange,
+  SymbolInfo,
+} from './types.js';
 
 const now = () => Math.floor(Date.now() / 1000);
 
+export interface FileIndexBatch {
+  filePath: string;
+  contentHash: string;
+  symbols: ExtractedSymbol[];
+  imports: ExtractedImport[];
+}
+
+export function insertFilesBatch(
+  db: Database.Database,
+  repo: string,
+  files: FileIndexBatch[],
+  indexedAt = now(),
+): {
+  rangesByFile: Map<string, IndexedSymbolRange[]>;
+  symbolCount: number;
+  importCount: number;
+} {
+  const symbolStmt = db.prepare(`
+    INSERT OR REPLACE INTO symbols
+      (id, repo, file_path, name, kind, start_line, end_line, is_exported, parent_id,
+       parameter_count, return_type, is_async, content, indexed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const refStmt = db.prepare(`
+    INSERT OR IGNORE INTO symbol_refs
+      (repo, source_id, target_id, type, confidence, resolution_tier)
+    VALUES (?, ?, ?, ?, 1.0, 0)
+  `);
+  const importStmt = db.prepare(`
+    INSERT OR REPLACE INTO import_map
+      (repo, importer_path, imported_path, local_name, exported_name, is_default)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  const fileStmt = db.prepare(`
+    INSERT OR REPLACE INTO file_index
+      (repo, file_path, content_hash, symbol_count, indexed_at)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+
+  const rangesByFile = new Map<string, IndexedSymbolRange[]>();
+  let symbolCount = 0;
+  let importCount = 0;
+
+  db.transaction(() => {
+    for (const file of files) {
+      const parentIds = new Map<string, string>();
+      for (const symbol of file.symbols) {
+        if (symbol.kind === 'class' || symbol.kind === 'interface') {
+          parentIds.set(
+            symbol.name,
+            `${file.filePath}:${symbol.startLine}:${symbol.name}`,
+          );
+        }
+      }
+
+      const ranges: IndexedSymbolRange[] = [];
+      for (const symbol of file.symbols) {
+        const id = `${file.filePath}:${symbol.startLine}:${symbol.name}`;
+        const parentId = symbol.parentName
+          ? parentIds.get(symbol.parentName) ?? null
+          : null;
+        symbolStmt.run(
+          id,
+          repo,
+          file.filePath,
+          symbol.name,
+          symbol.kind,
+          symbol.startLine,
+          symbol.endLine,
+          symbol.isExported ? 1 : 0,
+          parentId,
+          symbol.params.length,
+          symbol.returnType,
+          symbol.isAsync ? 1 : 0,
+          symbol.content,
+          indexedAt,
+        );
+        ranges.push({
+          id,
+          startLine: symbol.startLine,
+          endLine: symbol.endLine,
+          kind: symbol.kind,
+        });
+        symbolCount++;
+
+        if (parentId) {
+          const refType =
+            symbol.kind === 'method' || symbol.kind === 'function'
+              ? 'has_method'
+              : 'has_property';
+          refStmt.run(repo, parentId, id, refType);
+        }
+      }
+      rangesByFile.set(file.filePath, ranges);
+
+      for (const entry of file.imports) {
+        if (!entry.resolvedPath) continue;
+        importCount++;
+        for (const binding of entry.namedBindings) {
+          importStmt.run(
+            repo,
+            file.filePath,
+            entry.resolvedPath,
+            binding.local,
+            binding.exported,
+            binding.isDefault ? 1 : 0,
+          );
+        }
+        if (entry.isNamespace && entry.namespaceName) {
+          importStmt.run(
+            repo,
+            file.filePath,
+            entry.resolvedPath,
+            entry.namespaceName,
+            null,
+            0,
+          );
+        }
+        if (entry.namedBindings.length === 0 && !entry.isNamespace) {
+          importStmt.run(repo, file.filePath, entry.resolvedPath, '', null, 0);
+        }
+      }
+
+      fileStmt.run(
+        repo,
+        file.filePath,
+        file.contentHash,
+        file.symbols.length,
+        indexedAt,
+      );
+    }
+  })();
+
+  return { rangesByFile, symbolCount, importCount };
+}
+
 export function insertSymbols(
   db: Database.Database, repo: string, filePath: string, symbols: ExtractedSymbol[],
-): Map<number, string> {
+): IndexedSymbolRange[] {
   const symStmt = db.prepare(`
     INSERT OR REPLACE INTO symbols
       (id, repo, file_path, name, kind, start_line, end_line, is_exported, parent_id,
@@ -18,7 +159,7 @@ export function insertSymbols(
     VALUES (?, ?, ?, ?, ?, ?)
   `);
 
-  const lineToId = new Map<number, string>();
+  const symbolRanges: IndexedSymbolRange[] = [];
   const ts = now();
 
   // First pass: collect parent IDs
@@ -39,7 +180,12 @@ export function insertSymbols(
         sym.params.length, sym.returnType, sym.isAsync ? 1 : 0,
         sym.content, ts,
       );
-      lineToId.set(sym.startLine, id);
+      symbolRanges.push({
+        id,
+        startLine: sym.startLine,
+        endLine: sym.endLine,
+        kind: sym.kind,
+      });
 
       // Create HAS_METHOD / HAS_PROPERTY refs from parent to child
       if (parentId) {
@@ -49,7 +195,7 @@ export function insertSymbols(
     }
   })();
 
-  return lineToId;
+  return symbolRanges;
 }
 
 export function insertImports(
@@ -70,6 +216,11 @@ export function insertImports(
       // Namespace imports: store with empty local_name as marker
       if (imp.isNamespace && imp.namespaceName) {
         stmt.run(repo, importerPath, imp.resolvedPath, imp.namespaceName, null, 0);
+      }
+      // Side-effect and dynamic imports still create a file dependency even
+      // though they do not bind a local symbol.
+      if (imp.namedBindings.length === 0 && !imp.isNamespace) {
+        stmt.run(repo, importerPath, imp.resolvedPath, '', null, 0);
       }
     }
   })();
@@ -186,6 +337,19 @@ export function insertStructuralNodes(
     }
   }
 
+  const indexedSymbolCount = (db.prepare(`
+    SELECT COUNT(*) AS count
+    FROM symbols
+    WHERE repo = ? AND kind != 'file' AND kind != 'folder'
+  `).get(repo) as { count: number }).count;
+  const insertDefines = db.prepare(`
+    INSERT OR IGNORE INTO symbol_refs
+      (repo, source_id, target_id, type, confidence, resolution_tier)
+    SELECT ?, file_path, id, 'defines', 1.0, 0
+    FROM symbols
+    WHERE repo = ? AND kind != 'file' AND kind != 'folder'
+  `);
+
   db.transaction(() => {
     // Insert folder nodes
     for (const dirPath of folders) {
@@ -211,15 +375,11 @@ export function insertStructuralNodes(
         refCount++;
       }
 
-      // defines: file -> each symbol in that file
-      const syms = db.prepare(
-        "SELECT id FROM symbols WHERE repo = ? AND file_path = ? AND kind != 'file' AND kind != 'folder'"
-      ).all(repo, fp) as Array<{ id: string }>;
-      for (const sym of syms) {
-        refStmt.run(repo, fp, sym.id, 'defines', 1.0, 0);
-        refCount++;
-      }
     }
+
+    // defines: file -> each symbol in that file
+    insertDefines.run(repo, repo);
+    refCount += indexedSymbolCount;
 
     // has_file: parent folder -> child folder
     for (const dirPath of folders) {

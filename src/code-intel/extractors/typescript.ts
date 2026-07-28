@@ -76,6 +76,28 @@ function isInsideClass(node: any): boolean {
   return false;
 }
 
+function stringLiteralValue(node: any): string | null {
+  if (!node || (node.type !== 'string' && node.type !== 'template_string')) return null;
+  const text = node.text as string;
+  if (text.length < 2 || text.includes('${')) return null;
+  return text.slice(1, -1);
+}
+
+function callableName(node: any): string | null {
+  if (!node) return null;
+  if (node.type === 'identifier') return node.text;
+  if (node.type === 'member_expression') {
+    const object = node.childForFieldName('object');
+    const property = node.childForFieldName('property');
+    const objectName = callableName(object) ?? object?.text;
+    return objectName && property ? `${objectName}.${property.text}` : null;
+  }
+  if (node.type === 'call_expression') {
+    return callableName(node.childForFieldName('function'));
+  }
+  return null;
+}
+
 // ── MAIN EXTRACTOR ─────────────────────────────────────────────────────────
 
 export const typescriptExtractor: Extractor = {
@@ -482,6 +504,68 @@ export const typescriptExtractor: Extractor = {
           const argsNode = node.childForFieldName('arguments');
           const argCount = argsNode?.namedChildCount ?? 0;
           const line = node.startPosition.row + 1;
+          const callee = callableName(funcNode);
+
+          if (funcNode.type === 'import' && argsNode?.namedChildCount === 1) {
+            const rawPath = stringLiteralValue(argsNode.namedChild(0));
+            if (rawPath) {
+              imports.push({
+                rawPath,
+                resolvedPath: null,
+                namedBindings: [],
+                isNamespace: false,
+                namespaceName: null,
+              });
+            }
+          }
+
+          if (argsNode && callee) {
+            const firstArg = argsNode.namedChild(0);
+            const label = stringLiteralValue(firstArg);
+            let callback: any = null;
+            for (let index = 1; index < argsNode.namedChildCount; index++) {
+              const candidate = argsNode.namedChild(index);
+              if (
+                candidate?.type === 'arrow_function'
+                || candidate?.type === 'function_expression'
+                || candidate?.type === 'function'
+              ) {
+                callback = candidate;
+                break;
+              }
+            }
+
+            if (label && callback && /^(?:it|test)(?:\.|$)/.test(callee)) {
+              addSymbol({
+                name: `test: ${label}`,
+                kind: 'test',
+                startLine: callback.startPosition.row + 1,
+                endLine: callback.endPosition.row + 1,
+                isExported: false,
+                parentName: null,
+                params: extractParams(callback.childForFieldName('parameters')),
+                returnType: getReturnType(callback),
+                isAsync: callback.text.trimStart().startsWith('async'),
+                content: getContent(callback, 1000),
+              }, callback);
+            }
+
+            const routeMatch = /^(?:app|router|server|fastify|api)\.(get|post|put|delete|patch|all|use)$/.exec(callee);
+            if (label && callback && routeMatch) {
+              addSymbol({
+                name: `${routeMatch[1].toUpperCase()} ${label}`,
+                kind: 'function',
+                startLine: callback.startPosition.row + 1,
+                endLine: callback.endPosition.row + 1,
+                isExported: false,
+                parentName: null,
+                params: extractParams(callback.childForFieldName('parameters')),
+                returnType: getReturnType(callback),
+                isAsync: callback.text.trimStart().startsWith('async'),
+                content: getContent(callback, 2000),
+              }, callback);
+            }
+          }
 
           if (funcNode.type === 'member_expression') {
             const obj = funcNode.childForFieldName('object');

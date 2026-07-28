@@ -7,6 +7,20 @@ import { getPullRequests } from '../../db/queries/pull_requests.js';
 import { getFileDetail } from '../../db/queries/file_detail.js';
 import { acceptDecision, dismissDecision } from '../../db/queries/harvested_decisions.js';
 import { getFileSymbols, getCallersOf, getCallerCount } from '../../code-intel/storage.js';
+import { searchSymbols, getCallTree, getHotspots, getUnusedExports, getFileDependencies, getCodeIntelStats, getImpact, findSymbolByName } from '../../code-intel/queries.js';
+import { hybridSearch } from '../../code-intel/search.js';
+import { getStoredCommunities } from '../../code-intel/community.js';
+import { detectProcesses } from '../../code-intel/processes.js';
+import { detectFramework } from '../../code-intel/framework.js';
+import { detectChangedSymbols } from '../../code-intel/change-detector.js';
+import { generateEmbeddings, isEmbeddingReady, initEmbeddingModel } from '../../code-intel/embeddings.js';
+import { previewRename, applyRename } from '../../code-intel/rename.js';
+import { shapeCheck, apiImpact } from '../../code-intel/shape-check.js';
+import { runGraphQuery, graphQuerySchema } from '../../code-intel/graph-query.js';
+import { computeMRO } from '../../code-intel/mro.js';
+import { buildTestCoverage, getCoverageStats, getTestImpact } from '../../code-intel/test-coverage.js';
+import { resolveReExport } from '../../code-intel/reexport-chain.js';
+import { resolveFieldChain } from '../../code-intel/field-chains.js';
 import { parseGitLog, parseGitBranches, getRepoStats } from '../../git/local-activity.js';
 
 function parseJsonArray(raw: string | null): string[] {
@@ -638,5 +652,274 @@ export function registerRoutes(app: Express, repo: string): void {
     } catch (err) {
       res.status(500).json({ error: 'Git error', message: (err as Error).message });
     }
+  });
+
+  // ── Code Intelligence API ──────────────────────────────────────────────────
+
+  // GET /api/code-intel/search?q=auth&limit=30
+  app.get('/api/code-intel/search', (req: Request, res: Response) => {
+    const q = req.query.q as string;
+    if (!q) { res.status(400).json({ error: 'q is required' }); return; }
+    const limit = req.query.limit ? parseInt(req.query.limit as string) : 30;
+    try { res.json({ results: searchSymbols(getDb(), repo, q, limit) }); }
+    catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // GET /api/code-intel/impact?symbol=validateToken&direction=upstream&depth=3
+  app.get('/api/code-intel/impact', (req: Request, res: Response) => {
+    const name = req.query.symbol as string;
+    const file = req.query.file as string | undefined;
+    if (!name) { res.status(400).json({ error: 'symbol is required' }); return; }
+    const direction = (req.query.direction as string) === 'downstream' ? 'downstream' : 'upstream';
+    const depth = req.query.depth ? parseInt(req.query.depth as string) : 3;
+    try {
+      const db = getDb();
+      const symbolId = findSymbolByName(db, repo, name, file);
+      if (!symbolId) { res.status(404).json({ error: `Symbol "${name}" not found` }); return; }
+      res.json(getImpact(db, repo, symbolId, direction, depth));
+    } catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // GET /api/code-intel/trace?symbol=handleRequest&depth=4
+  app.get('/api/code-intel/trace', (req: Request, res: Response) => {
+    const name = req.query.symbol as string;
+    const file = req.query.file as string | undefined;
+    if (!name) { res.status(400).json({ error: 'symbol is required' }); return; }
+    const depth = req.query.depth ? parseInt(req.query.depth as string) : 4;
+    try {
+      const db = getDb();
+      const symbolId = findSymbolByName(db, repo, name, file);
+      if (!symbolId) { res.status(404).json({ error: `Symbol "${name}" not found` }); return; }
+      res.json(getCallTree(db, repo, symbolId, depth));
+    } catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // GET /api/code-intel/hotspots?limit=20
+  app.get('/api/code-intel/hotspots', (_req: Request, res: Response) => {
+    const limit = _req.query.limit ? parseInt(_req.query.limit as string) : 20;
+    try { res.json({ hotspots: getHotspots(getDb(), repo, limit) }); }
+    catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // GET /api/code-intel/unused
+  app.get('/api/code-intel/unused', (_req: Request, res: Response) => {
+    try { res.json({ unused: getUnusedExports(getDb(), repo) }); }
+    catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // GET /api/code-intel/deps?file=src/auth/middleware.ts
+  app.get('/api/code-intel/deps', (req: Request, res: Response) => {
+    const file = req.query.file as string;
+    if (!file) { res.status(400).json({ error: 'file is required' }); return; }
+    try { res.json(getFileDependencies(getDb(), repo, file)); }
+    catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // GET /api/code-intel/stats
+  app.get('/api/code-intel/stats', (_req: Request, res: Response) => {
+    try { res.json(getCodeIntelStats(getDb(), repo)); }
+    catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // GET /api/code-intel/hybrid-search?q=auth&limit=30 — BM25 + RRF hybrid search
+  app.get('/api/code-intel/hybrid-search', async (req: Request, res: Response) => {
+    const q = req.query.q as string;
+    if (!q) { res.status(400).json({ error: 'q is required' }); return; }
+    const limit = parseInt(req.query.limit as string) || 30;
+    try { res.json({ results: await hybridSearch(getDb(), repo, q, limit) }); }
+    catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // GET /api/code-intel/communities — functional community clusters
+  app.get('/api/code-intel/communities', (_req: Request, res: Response) => {
+    try {
+      const result = getStoredCommunities(getDb(), repo, 200, 50);
+      res.json({
+        communities: result.communities.map(c => ({
+          id: c.id, label: c.label, symbolCount: c.symbolCount, cohesion: c.cohesion,
+          members: c.members.slice(0, 50), // Limit member list for API response
+        })),
+        modularity: result.modularity,
+        totalCommunities: result.total,
+      });
+    } catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // GET /api/code-intel/processes — execution flow detection
+  app.get('/api/code-intel/processes', (_req: Request, res: Response) => {
+    try {
+      const result = detectProcesses(getDb(), repo);
+      res.json({
+        processes: result.processes,
+        stats: result.stats,
+      });
+    } catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // GET /api/code-intel/framework — framework detection + routes
+  app.get('/api/code-intel/framework', (_req: Request, res: Response) => {
+    try {
+      const result = detectFramework(getDb(), repo, process.cwd());
+      res.json(result);
+    } catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // POST /api/code-intel/changes — detect changed symbols from hunks
+  app.post('/api/code-intel/changes', (req: Request, res: Response) => {
+    const hunks = req.body?.hunks as Array<{ filePath: string; startLine: number; endLine: number }>;
+    if (!hunks || !Array.isArray(hunks)) {
+      res.status(400).json({ error: 'hunks array is required' });
+      return;
+    }
+    try {
+      const changed = detectChangedSymbols(getDb(), repo, hunks);
+      res.json({ changed, count: changed.length });
+    } catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // POST /api/code-intel/embed — generate embeddings for all symbols
+  app.post('/api/code-intel/embed', async (_req: Request, res: Response) => {
+    try {
+      const result = await generateEmbeddings(getDb(), repo);
+      res.json({ ...result, embeddingReady: isEmbeddingReady() });
+    } catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // GET /api/code-intel/embed/status — check embedding model status
+  app.get('/api/code-intel/embed/status', (_req: Request, res: Response) => {
+    try {
+      const count = (getDb().prepare(
+        'SELECT COUNT(*) as c FROM symbol_embeddings WHERE repo = ?'
+      ).get(repo) as any)?.c ?? 0;
+      res.json({ ready: isEmbeddingReady(), embeddedSymbols: count });
+    } catch {
+      res.json({ ready: isEmbeddingReady(), embeddedSymbols: 0 });
+    }
+  });
+
+  // Try to initialize embedding model in background (non-blocking)
+  initEmbeddingModel().catch(() => { /* model download may fail — that's ok */ });
+
+  // POST /api/code-intel/rename — preview or apply multi-file rename
+  app.post('/api/code-intel/rename', (req: Request, res: Response) => {
+    const { old_name, new_name, file, apply, min_confidence } = req.body as {
+      old_name: string; new_name: string; file?: string;
+      apply?: boolean; min_confidence?: 'graph' | 'import' | 'text';
+    };
+    if (!old_name || !new_name) {
+      res.status(400).json({ error: 'old_name and new_name required' });
+      return;
+    }
+    try {
+      const preview = previewRename(getDb(), repo, process.cwd(), old_name, new_name, file);
+      if (apply) {
+        const result = applyRename(process.cwd(), preview, min_confidence ?? 'import');
+        res.json({ preview, applied: result });
+      } else {
+        res.json({ preview });
+      }
+    } catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // GET /api/code-intel/shape-check — API response shape vs consumer mismatches
+  app.get('/api/code-intel/shape-check', (_req: Request, res: Response) => {
+    try {
+      const results = shapeCheck(getDb(), repo, process.cwd());
+      const totalMismatches = results.reduce((sum, r) => sum + r.mismatches.length, 0);
+      res.json({ routes: results, total_routes: results.length, total_mismatches: totalMismatches });
+    } catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // GET /api/code-intel/api-impact?path=/api/users&method=GET
+  app.get('/api/code-intel/api-impact', (req: Request, res: Response) => {
+    const path = req.query.path as string;
+    const method = req.query.method as string | undefined;
+    if (!path) { res.status(400).json({ error: 'path is required' }); return; }
+    try {
+      const result = apiImpact(getDb(), repo, process.cwd(), path, method);
+      if (!result) { res.status(404).json({ error: 'route not found' }); return; }
+      res.json(result);
+    } catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // POST /api/code-intel/cypher — Cypher-like graph query
+  app.post('/api/code-intel/cypher', (req: Request, res: Response) => {
+    const { query, limit } = req.body as { query: string; limit?: number };
+    if (!query) { res.status(400).json({ error: 'query required', schema: graphQuerySchema() }); return; }
+    try {
+      const result = runGraphQuery(getDb(), repo, query, limit ?? 100);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message, schema: graphQuerySchema() });
+    }
+  });
+
+  // GET /api/code-intel/cypher/schema
+  app.get('/api/code-intel/cypher/schema', (_req: Request, res: Response) => {
+    res.type('text/plain').send(graphQuerySchema());
+  });
+
+  // GET /api/code-intel/mro — compute MRO for all classes
+  app.get('/api/code-intel/mro', (_req: Request, res: Response) => {
+    try {
+      const result = computeMRO(getDb(), repo);
+      res.json({
+        total_classes: result.entries.length,
+        override_edges_created: result.overrideEdgesCreated,
+        sample: result.entries.slice(0, 20).map(e => ({
+          className: e.className,
+          strategy: e.strategy,
+          mro: e.mro,
+          method_count: e.methodResolutions.size,
+        })),
+      });
+    } catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // GET /api/code-intel/coverage — test coverage stats
+  app.get('/api/code-intel/coverage', (_req: Request, res: Response) => {
+    try {
+      const stats = getCoverageStats(getDb(), repo);
+      res.json(stats);
+    } catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // POST /api/code-intel/coverage/rebuild — rebuild test coverage map
+  app.post('/api/code-intel/coverage/rebuild', (_req: Request, res: Response) => {
+    try {
+      const result = buildTestCoverage(getDb(), repo);
+      res.json(result);
+    } catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // POST /api/code-intel/test-impact — which tests are affected by changes?
+  app.post('/api/code-intel/test-impact', (req: Request, res: Response) => {
+    const { symbol_ids } = req.body as { symbol_ids: string[] };
+    if (!Array.isArray(symbol_ids)) { res.status(400).json({ error: 'symbol_ids array required' }); return; }
+    try {
+      const impact = getTestImpact(getDb(), repo, symbol_ids);
+      res.json({ tests: impact, count: impact.length });
+    } catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // GET /api/code-intel/reexport?importer=&name=
+  app.get('/api/code-intel/reexport', (req: Request, res: Response) => {
+    const importer = req.query.importer as string;
+    const name = req.query.name as string;
+    if (!importer || !name) { res.status(400).json({ error: 'importer and name required' }); return; }
+    try {
+      const resolved = resolveReExport(getDb(), repo, importer, name);
+      res.json(resolved ?? { error: 'not resolvable' });
+    } catch (err) { res.status(500).json({ error: (err as Error).message }); }
+  });
+
+  // POST /api/code-intel/field-chain — resolve a field access chain
+  app.post('/api/code-intel/field-chain', (req: Request, res: Response) => {
+    const { receiverType, chain } = req.body as { receiverType: string; chain: string[] };
+    if (!receiverType || !Array.isArray(chain)) { res.status(400).json({ error: 'receiverType and chain[] required' }); return; }
+    try {
+      const result = resolveFieldChain(getDb(), repo, receiverType, chain);
+      res.json(result);
+    } catch (err) { res.status(500).json({ error: (err as Error).message }); }
   });
 }

@@ -21,39 +21,83 @@ function formatAge(secs: number): string {
   return `${Math.floor(secs / 3600)}h ago`;
 }
 
-// Minimal markdown → HTML — bold, inline code, headers, lists, paragraphs
-function renderMarkdown(md: string): string {
-  return md
-    .replace(
-      /^### (.+)$/gm,
-      '<h3 class="mt-4 mb-1 text-sm font-semibold text-foreground/90">$1</h3>'
-    )
-    .replace(
-      /^## (.+)$/gm,
-      '<h2 class="mt-5 mb-1.5 text-base font-semibold text-foreground">$1</h2>'
-    )
-    .replace(
-      /^# (.+)$/gm,
-      '<h1 class="mt-2 mb-2 text-lg font-bold text-foreground">$1</h1>'
-    )
-    .replace(
-      /\*\*(.+?)\*\*/g,
-      '<strong class="font-semibold text-foreground/90">$1</strong>'
-    )
-    .replace(
-      /`([^`]+)`/g,
-      '<code class="rounded bg-muted px-1 py-0.5 font-mono text-xs text-cyan-400">$1</code>'
-    )
-    .replace(
-      /^[-*] (.+)$/gm,
-      '<li class="ml-4 list-disc text-sm text-muted-foreground">$1</li>'
-    )
-    .replace(
-      /^\d+\. (.+)$/gm,
-      '<li class="ml-4 list-decimal text-sm text-muted-foreground">$1</li>'
-    )
-    .replace(/\n\n/g, '</p><p class="my-2 text-sm text-muted-foreground">')
-    .replace(/\n/g, '<br/>');
+function renderInlineMarkdown(value: string, keyPrefix: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  const tokenPattern = /(\*\*.+?\*\*|`[^`]+`)/g;
+  let cursor = 0;
+
+  for (const match of value.matchAll(tokenPattern)) {
+    const index = match.index ?? 0;
+    if (index > cursor) nodes.push(value.slice(cursor, index));
+
+    const token = match[0];
+    const key = `${keyPrefix}:${index}`;
+    if (token.startsWith('**')) {
+      nodes.push(
+        <strong key={key} className="font-semibold text-foreground/90">
+          {token.slice(2, -2)}
+        </strong>,
+      );
+    } else {
+      nodes.push(
+        <code key={key} className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-cyan-400">
+          {token.slice(1, -1)}
+        </code>,
+      );
+    }
+    cursor = index + token.length;
+  }
+
+  if (cursor < value.length) nodes.push(value.slice(cursor));
+  return nodes;
+}
+
+function renderMarkdown(md: string): React.ReactNode[] {
+  return md.split('\n').map((line, lineNumber) => {
+    const key = `${lineNumber}:${line}`;
+    if (!line) return <div key={key} className="h-2" />;
+    if (line.startsWith('### ')) {
+      return (
+        <h3 key={key} className="mt-4 mb-1 text-sm font-semibold text-foreground/90">
+          {renderInlineMarkdown(line.slice(4), key)}
+        </h3>
+      );
+    }
+    if (line.startsWith('## ')) {
+      return (
+        <h2 key={key} className="mt-5 mb-1.5 text-base font-semibold text-foreground">
+          {renderInlineMarkdown(line.slice(3), key)}
+        </h2>
+      );
+    }
+    if (line.startsWith('# ')) {
+      return (
+        <h1 key={key} className="mt-2 mb-2 text-lg font-bold text-foreground">
+          {renderInlineMarkdown(line.slice(2), key)}
+        </h1>
+      );
+    }
+    if (/^[-*] /.test(line)) {
+      return (
+        <li key={key} className="ml-4 list-disc text-sm text-muted-foreground">
+          {renderInlineMarkdown(line.slice(2), key)}
+        </li>
+      );
+    }
+    const orderedItem = /^\d+\. (.+)$/.exec(line);
+    if (orderedItem) {
+      return (
+        <li key={key} className="ml-4 list-decimal text-sm text-muted-foreground">
+          {renderInlineMarkdown(orderedItem[1], key)}
+        </li>
+      );
+    }
+    return (
+      <p key={key} className="my-2 text-sm text-muted-foreground">
+        {renderInlineMarkdown(line, key)}
+      </p>
+    );
+  });
 }
 
 export function ContextPanel({ repo }: Props) {
@@ -127,10 +171,7 @@ export function ContextPanel({ repo }: Props) {
             </div>
           ) : (
             <>
-              <div
-                className="leading-relaxed"
-                dangerouslySetInnerHTML={{ __html: renderMarkdown(content) }}
-              />
+              <div className="leading-relaxed">{renderMarkdown(content)}</div>
               {ageSeconds !== null && ageSeconds > 300 && (
                 <p className="mt-4 border-t border-border pt-3 text-xs text-muted-foreground/60">
                   Context generated {formatAge(ageSeconds)} — may not reflect

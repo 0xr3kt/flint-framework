@@ -2,12 +2,18 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { writeDecision } from '../decisions/writer.js';
 import { readDecisions, readAllDecisions } from '../decisions/reader.js';
+import {
+  READ_ONLY_TOOL_ANNOTATIONS,
+  WRITE_TOOL_ANNOTATIONS,
+  registerTool,
+} from './tool-contract.js';
 
 export function registerDecisionTools(server: McpServer): void {
 
-  // ─── Tool: devsync_log_decision ───────────────────────────────────────────
-  server.tool(
-    'devsync_log_decision',
+  // ─── Tool: log_decision ───────────────────────────────────────────
+  registerTool(
+    server,
+    'log_decision',
     'Log an architectural or process decision for the team. Decisions are stored in .devsync/decisions/ as individual JSON files (one per decision — no merge conflicts). They persist across sessions and are included in team context summaries.',
     {
       repo_root: z
@@ -37,6 +43,7 @@ export function registerDecisionTools(server: McpServer): void {
         .default(false)
         .describe('If true, stored locally only and never committed to git'),
     },
+    WRITE_TOOL_ANNOTATIONS,
     async ({ repo_root, author, type, title, body, pr_number, branch, files, supersedes, private: isPrivate }) => {
       try {
         const filePath = writeDecision(
@@ -80,9 +87,10 @@ export function registerDecisionTools(server: McpServer): void {
     },
   );
 
-  // ─── Tool: devsync_decisions ──────────────────────────────────────────────
-  server.tool(
-    'devsync_decisions',
+  // ─── Tool: decisions ──────────────────────────────────────────────
+  registerTool(
+    server,
+    'decisions',
     'Read team decisions from .devsync/decisions/. Returns active (non-superseded, non-expired) decisions. Use type filter to narrow by category. Use include_all to see full history.',
     {
       repo_root: z
@@ -101,6 +109,7 @@ export function registerDecisionTools(server: McpServer): void {
         .describe('Include superseded and expired decisions (full audit log)'),
       limit: z.number().optional().default(20).describe('Maximum decisions to return'),
     },
+    READ_ONLY_TOOL_ANNOTATIONS,
     async ({ repo_root, type, include_all, limit }) => {
       const decisions = include_all
         ? readAllDecisions(repo_root)
@@ -111,7 +120,7 @@ export function registerDecisionTools(server: McpServer): void {
           content: [
             {
               type: 'text' as const,
-              text: 'No decisions found. Log one with `devsync_log_decision`.',
+              text: 'No decisions found. Log one with `log_decision`.',
             },
           ],
         };

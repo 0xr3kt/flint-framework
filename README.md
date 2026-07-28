@@ -142,7 +142,7 @@ When Alice asks her AI agent (Claude Code, Cursor, etc.) to write code, the agen
 ```
 Alice: "Refactor the login function in auth/session.ts"
 
-Claude Code [internally calls devsync_context]:
+Claude Code [internally calls devsync.context]:
   "I can see that @eve is also modifying auth/session.ts
    in PR #45 (feature/auth-oauth). There's a HIGH severity
    conflict detected. I'll make sure my changes are compatible
@@ -153,12 +153,12 @@ Claude Code [internally calls devsync_context]:
    Let me refactor the login function..."
 ```
 
-The AI agent calls `devsync_who_is_on` before touching any file:
+The AI agent calls `devsync.who_is_on` before touching any file:
 
 ```
 Alice: "Add rate limiting to the API"
 
-Claude Code [internally calls devsync_who_is_on("src/api/")]:
+Claude Code [internally calls devsync.who_is_on("src/api/")]:
   "@bob has an open PR (#43) touching src/api/ with new
    endpoints. I'll add rate limiting in a way that works
    with his changes."
@@ -222,6 +222,8 @@ Each developer runs their own daemon independently. Each daemon pulls from the s
 
 ## Install
 
+DevSync requires Node.js 20-23. Node.js 22 LTS is recommended.
+
 ```bash
 # Install globally
 npm install -g devsync
@@ -235,15 +237,15 @@ npx devsync init
 ```bash
 cd your-project          # any git repo with a GitHub remote
 devsync init             # authenticate + configure + patch IDE
-devsync start            # daemon + code indexer + web dashboard
+devsync                  # daemon + code indexer + dashboards
 ```
 
 `devsync init` does everything:
 1. Detects your GitHub remote
 2. Authenticates (tries `gh` CLI first, then GitHub Device Flow, then manual token)
 3. Finds your collaborators automatically
-4. Patches your AI IDE's MCP config (Claude Code, Cursor, VS Code)
-5. Installs a background service so the daemon starts on login
+4. Patches your AI IDE with the authenticated Streamable HTTP MCP URL
+5. Installs persistent daemon and MCP services that start on login
 
 ## Three Ways to Use It
 
@@ -268,7 +270,7 @@ Run `devsync` with no arguments to open the interactive TUI:
 | **6: Activity** | Git commit timeline, branch overview, active directories. Works without GitHub. |
 | **7: Before** | Pre-flight check — search a file to see who else is touching it before you edit. |
 
-### 2. Web Dashboard (`devsync start`)
+### 2. Web Dashboard (`devsync web`)
 
 Opens `http://localhost:7391` with a full GUI:
 
@@ -289,16 +291,17 @@ Your AI agent (Claude Code, Cursor, Copilot) queries DevSync automatically via M
 
 | Tool | What the AI Gets |
 |------|-----------------|
-| `devsync_context` | Full team summary — who's doing what, conflicts, decisions |
-| `devsync_conflicts` | Active conflict alerts with severity and shared files |
-| `devsync_who_is_on` | Who has open PRs touching a specific file |
-| `devsync_suggestions` | "What should I do before coding on this branch?" |
-| `devsync_blast_radius` | Impact analysis — how many files/PRs does a change affect? |
-| `devsync_catchup` | What merged while you were away? |
-| `devsync_my_context` | Your branch, your PR, your conflicts, your file owners |
-| `devsync_status` | Health check, data freshness, rate limits |
+| `devsync.context` | Full team summary — who's doing what, conflicts, decisions |
+| `devsync.conflicts` | Active conflict alerts with severity and shared files |
+| `devsync.who_is_on` | Who has open PRs touching a specific file |
+| `devsync.suggestions` | "What should I do before coding on this branch?" |
+| `devsync.blast_radius` | Impact analysis — how many files/PRs does a change affect? |
+| `devsync.catchup` | What merged while you were away? |
+| `devsync.my_context` | Your branch, your PR, your conflicts, your file owners |
+| `devsync.status` | Health check, data freshness, rate limits |
 
-`devsync init` auto-patches your IDE's MCP config. No manual setup needed.
+`devsync init` auto-patches supported IDEs with the authenticated HTTP endpoint.
+See [MCP setup](./MCP_SETUP.md) for Codex and remote deployment.
 
 ---
 
@@ -307,7 +310,6 @@ Your AI agent (Claude Code, Cursor, Copilot) queries DevSync automatically via M
 ```bash
 devsync                   # Interactive terminal dashboard
 devsync init              # Setup in current repo (auth + IDE patching + service install)
-devsync start             # Start daemon + code indexer + web dashboard
 devsync stop              # Stop everything
 
 devsync status            # Daemon health, sync freshness, rate limits
@@ -315,14 +317,11 @@ devsync prs               # List all open PRs with activity scores
 devsync conflicts         # Show detected conflicts
 devsync conflicts --mine  # Only your conflicts
 devsync who <file>        # Who is working on this file?
-devsync sync              # Force immediate GitHub sync
 devsync log <title>       # Record a team decision
 
-devsync dashboard         # Terminal dashboard (same as no args)
-devsync mcp               # Start MCP server (for AI IDE integration)
+devsync mcp               # Start authenticated Streamable HTTP MCP service
 devsync web               # Start web dashboard only
 devsync daemon start      # Start daemon only
-devsync daemon stop       # Stop daemon
 ```
 
 ---
@@ -331,7 +330,8 @@ devsync daemon stop       # Stop daemon
 
 DevSync includes a native code intelligence engine. No LSP, no external tools.
 
-- **Tree-sitter WASM parsing** for TypeScript, JavaScript, Python, and 15+ languages
+- **Tree-sitter WASM parsing** for 14 languages: TypeScript, JavaScript, Python, Go,
+  Rust, Java, Kotlin, C#, Ruby, PHP, Swift, C, C++, and Vue
 - **Symbol extraction** — functions, classes, methods, interfaces, types, enums
 - **Call graph resolution** with 4-tier confidence scoring
 - **Import chain tracking** across the entire codebase
@@ -339,8 +339,11 @@ DevSync includes a native code intelligence engine. No LSP, no external tools.
 - **Incremental indexing** — only re-parses files that changed (content hashing)
 - **File watcher** — re-indexes instantly when you save a file
 
+Local vector embeddings are optional. Install `@huggingface/transformers` to enable semantic
+search; BM25 and substring search work without it.
+
 ```
-$ devsync start
+$ devsync
 ✓ Indexed 9,446 symbols, 24,779 edges (14.2s)
 ```
 
@@ -423,7 +426,8 @@ src/
   git/
     local-activity.ts     # Local git log/branch parsing (no GitHub needed)
   mcp/
-    server.ts             # MCP server (stdio transport for AI IDEs)
+    server.ts             # MCP tool registration and per-session server factory
+    http-server.ts        # Authenticated Streamable HTTP MCP service
     tools.ts              # MCP tool definitions
     daemon-client.ts      # Unix socket RPC client
   web/

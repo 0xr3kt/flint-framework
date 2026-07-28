@@ -34,5 +34,14 @@ export function openDatabase(dbPath: string): Database.Database {
     try { db.exec(sql); } catch { /* column already exists — safe to ignore */ }
   }
 
+  // These indexes duplicate left prefixes of existing indexes:
+  //   symbol_refs UNIQUE(repo, source_id, target_id, type)
+  //   idx_sym_lines(repo, file_path, start_line, end_line)
+  // Removing them preserves lookup plans while reducing graph write cost.
+  db.exec(`
+    DROP INDEX IF EXISTS idx_refs_source;
+    DROP INDEX IF EXISTS idx_sym_file;
+  `);
+
   return db;
 }

@@ -1,41 +1,92 @@
 #!/usr/bin/env node
+
+// Suppress React dev warnings before anything loads
+const _origWarn = console.warn;
+const _origErr = console.error;
+console.warn = (...args: unknown[]) => { if (!String(args[0] ?? '').includes('Warning:')) _origWarn.apply(console, args); };
+console.error = (...args: unknown[]) => { if (!String(args[0] ?? '').includes('Warning:')) _origErr.apply(console, args); };
+
 import { Command } from 'commander';
-import { execSync } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, platform } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
 
 const program = new Command();
 program
   .name('devsync')
-  .description('Local-first MCP server for dev team awareness')
+  .description('Team awareness for AI-powered dev teams')
   .version('0.1.0');
+
+const DEVSYNC_DIR = join(homedir(), '.devsync');
+const LOCK_FILE = join(DEVSYNC_DIR, 'server.lock');
+const SOCKET_PATH = join(DEVSYNC_DIR, 'server.sock');
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 function getRepo(): string {
   try {
-    const { readConfig } = require('../init/config.js');
-    return readConfig().repo;
-  } catch {
-    const { detectGitRepo } = require('../init/config.js');
-    const detected = detectGitRepo();
-    if (!detected) {
-      console.error('Not in a DevSync-initialized repo. Run: devsync init');
-      process.exit(1);
+    const configPath = join(process.cwd(), '.devsync', 'config.json');
+    if (existsSync(configPath)) {
+      return (JSON.parse(readFileSync(configPath, 'utf-8')) as { repo: string }).repo;
     }
-    return detected.repo;
-  }
+  } catch { /* fall through */ }
+  try {
+    const remote = execSync('git remote get-url origin', { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+    const match = remote.match(/github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?$/);
+    if (match) return `${match[1]}/${match[2]}`;
+  } catch { /* fall through */ }
+  console.error('Not in a git repo with a GitHub remote.');
+  process.exit(1);
 }
 
 function getCurrentBranch(): string | null {
   try {
-    return execSync('git rev-parse --abbrev-ref HEAD', {
-      encoding: 'utf-8',
-      stdio: ['pipe', 'pipe', 'pipe'],
-    }).trim();
-  } catch {
-    return null;
+    return execSync('git rev-parse --abbrev-ref HEAD', { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  } catch { return null; }
+}
+
+function isGitRepo(): boolean {
+  try {
+    execSync('git rev-parse --is-inside-work-tree', { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] });
+    return true;
+  } catch { return false; }
+}
+
+function hasConfig(): boolean {
+  return existsSync(join(process.cwd(), '.devsync', 'config.json'));
+}
+
+function isDaemonRunning(): boolean {
+  if (!existsSync(LOCK_FILE)) return false;
+  try {
+    const pid = parseInt(readFileSync(LOCK_FILE, 'utf-8').trim());
+    process.kill(pid, 0); // signal 0 = check if process exists
+    return true;
+  } catch { return false; }
+}
+
+async function ensureDaemon(): Promise<void> {
+  if (isDaemonRunning()) return;
+
+  // Spawn daemon as detached background process
+  const daemonScript = join(__dirname, '..', 'daemon', 'index.js');
+  const child = spawn('node', [daemonScript], {
+    detached: true,
+    stdio: 'ignore',
+    cwd: process.cwd(),
+    env: { ...process.env },
+  });
+  child.unref();
+
+  // Wait for socket to appear (max 5s)
+  for (let i = 0; i < 50; i++) {
+    await new Promise(r => setTimeout(r, 100));
+    if (existsSync(SOCKET_PATH) && isDaemonRunning()) return;
   }
 }
 
@@ -52,20 +103,6 @@ function fmtScore(score: number): string {
   return 'stale';
 }
 
-function dataAgeWarning(seconds: number | null): void {
-  if (seconds === null || seconds < 1800) return;
-  const mins = Math.floor(seconds / 60);
-  console.log(`\x1b[33m⚠  Data is ${mins}m old — run: devsync sync\x1b[0m`);
-}
-
-function parseFiles(raw: unknown): string[] {
-  if (Array.isArray(raw)) return raw;
-  if (typeof raw === 'string') {
-    try { return JSON.parse(raw); } catch { return []; }
-  }
-  return [];
-}
-
 function severityColor(s: string): string {
   if (s === 'critical') return `\x1b[31m${s.toUpperCase()}\x1b[0m`;
   if (s === 'high') return `\x1b[33m${s.toUpperCase()}\x1b[0m`;
@@ -73,104 +110,86 @@ function severityColor(s: string): string {
   return `\x1b[90m${s}\x1b[0m`;
 }
 
-// ── init ─────────────────────────────────────────────────────────────────────
-program
-  .command('init')
-  .description('Initialize DevSync in the current repository')
-  .action(async () => {
+// ── DEFAULT: Smart single command ───────────────────────────────────────────
+
+program.action(async () => {
+  const ora = (await import('ora')).default;
+  const chalk = (await import('chalk')).default;
+
+  // 1. Check git repo
+  if (!isGitRepo()) {
+    console.log(chalk.red('\n  Not a git repository.'));
+    console.log(chalk.dim('  cd into a project with a GitHub remote and try again.\n'));
+    process.exit(1);
+  }
+
+  // 2. First run — no config? Run init wizard inline
+  if (!hasConfig()) {
+    console.log(`\n  ${chalk.cyan('⚡')} ${chalk.bold('DevSync')} — First time setup\n`);
+
     const { runInitWizard } = await import('../init/wizard.js');
     await runInitWizard();
-  });
 
-// ── start ────────────────────────────────────────────────────────────────────
-program
-  .command('start')
-  .description('Start DevSync — daemon + code indexing + web dashboard')
-  .option('-p, --port <port>', 'Web dashboard port', '7391')
-  .option('--no-browser', 'Don\'t open the browser automatically')
-  .option('--no-index', 'Skip code intelligence indexing')
-  .action(async (opts) => {
-    const ora = (await import('ora')).default;
-    const chalk = (await import('chalk')).default;
-
-    // Check if initialized
-    const configPath = join(process.cwd(), '.devsync', 'config.json');
-    if (!existsSync(configPath)) {
-      console.log(chalk.yellow('\n  DevSync not initialized in this directory.\n'));
-      console.log('  Run: devsync init\n');
-      process.exit(1);
+    // After init, if still no config, user cancelled
+    if (!hasConfig()) {
+      console.log(chalk.dim('\n  Setup cancelled.\n'));
+      process.exit(0);
     }
+  }
 
-    const config = JSON.parse(readFileSync(configPath, 'utf-8')) as { repo: string };
-    const repo = config.repo;
-    const port = parseInt(opts.port);
-
-    console.log(`\n  ${chalk.cyan('⚡')} ${chalk.bold('DevSync')} — ${chalk.dim(repo)}\n`);
-
-    // Check GitHub token status
-    const tokenPath = join(homedir(), '.devsync', '.env');
-    const hasToken = existsSync(tokenPath) && readFileSync(tokenPath, 'utf-8').includes('GITHUB_TOKEN');
-    if (hasToken) {
-      console.log(`  ${chalk.green('✓')} GitHub token found — team sync enabled`);
-    } else {
-      console.log(`  ${chalk.dim('○')} No GitHub token — team sync disabled ${chalk.dim('(run devsync init to add)')}`);
-    }
-
-    // Step 1: Start daemon
+  // 3. Ensure daemon is running
+  if (!isDaemonRunning()) {
     const daemonSpinner = ora('Starting daemon...').start();
-    try {
-      const { startDaemon } = await import('../daemon/index.js');
-      // Start daemon in background (non-blocking)
-      startDaemon().catch((err) => {
-        console.error('Daemon error:', err instanceof Error ? err.message : err);
-      });
-      // Wait briefly for socket to be ready
-      await new Promise(r => setTimeout(r, 1000));
-      daemonSpinner.succeed('Daemon running');
-    } catch (err) {
-      daemonSpinner.fail(`Daemon failed: ${err instanceof Error ? err.message : err}`);
-    }
+    await ensureDaemon();
+    daemonSpinner.succeed('Daemon running');
+  }
 
-    // Step 2: Code intelligence indexing
-    if (opts.index !== false) {
-      const indexSpinner = ora('Indexing code intelligence...').start();
-      try {
-        const { getDb } = await import('../db/index.js');
-        const { fullIndex } = await import('../code-intel/index.js');
-        const db = getDb();
-        const result = await fullIndex(db, repo, process.cwd());
-        indexSpinner.succeed(`Indexed ${result.symbolCount} symbols, ${result.refCount} edges (${(result.durationMs / 1000).toFixed(1)}s)`);
-      } catch (err) {
-        indexSpinner.warn(`Code indexing skipped: ${err instanceof Error ? err.message : err}`);
+  // 4. Launch TUI
+  const { startDashboard } = await import('../dashboard/index.js');
+  startDashboard();
+});
+
+// ── Subcommands (power user) ────────────────────────────────────────────────
+
+// analyze
+program
+  .command('analyze [path]')
+  .description('Build or refresh the persisted code intelligence index')
+  .option('--force', 'Rebuild the complete index instead of updating changed files')
+  .action(async (path: string | undefined, opts: { force?: boolean }) => {
+    const ora = (await import('ora')).default;
+    const repoPath = path ?? process.cwd();
+    const repo = getRepo();
+    const { getDb } = await import('../db/index.js');
+    const { fullIndex, incrementalIndex } = await import('../code-intel/index.js');
+    const db = getDb();
+    const indexedFiles = (
+      db.prepare('SELECT COUNT(*) AS count FROM file_index WHERE repo = ?').get(repo) as {
+        count: number;
       }
-    }
+    ).count;
+    const full = Boolean(opts.force) || indexedFiles === 0;
+    const spinner = ora(full ? 'Building code index...' : 'Refreshing code index...').start();
 
-    // Step 3: Start web server (non-blocking — it runs forever)
-    const webSpinner = ora('Starting web dashboard...').start();
     try {
-      const { startWebServer } = await import('../web/server/index.js');
-      // Don't await — startWebServer never resolves (keeps server alive)
-      startWebServer({ port }).catch((err) => {
-        console.error('Web server error:', err instanceof Error ? err.message : err);
-      });
-      // Give the server a moment to bind the port
-      await new Promise(r => setTimeout(r, 500));
-      webSpinner.succeed(`Web dashboard at ${chalk.cyan(`http://localhost:${port}`)}`);
-    } catch (err) {
-      webSpinner.fail(`Web server failed: ${err instanceof Error ? err.message : err}`);
+      const result = full
+        ? await fullIndex(db, repo, repoPath)
+        : await incrementalIndex(db, repo, repoPath);
+      spinner.succeed(
+        `${full ? 'Indexed' : 'Refreshed'} ${result.filesIndexed} files, `
+        + `${result.symbolCount} symbols, ${result.refCount} relationships `
+        + `(${(result.durationMs / 1000).toFixed(1)}s)`,
+      );
+    } catch (error) {
+      spinner.fail('Code analysis failed');
+      throw error;
     }
-
-    console.log(`\n  ${chalk.green('Ready!')} Open ${chalk.cyan(`http://localhost:${port}`)} in your browser.`);
-    console.log(chalk.dim('  Press Ctrl+C to stop.\n'));
-
-    // Keep the process alive
-    await new Promise(() => {});
   });
 
-// ── status ───────────────────────────────────────────────────────────────────
+// status
 program
   .command('status')
-  .description('Show daemon status and data freshness')
+  .description('Daemon health check')
   .action(async () => {
     try {
       const { sendToDaemon } = await import('../mcp/daemon-client.js');
@@ -178,33 +197,19 @@ program
       console.log(`DevSync v${result.version}`);
       console.log(`Daemon:    running (up ${Math.floor(result.uptime_seconds / 60)}m)`);
       console.log(`Sync:      ${result.sync_complete ? '✓ complete' : '⟳ in progress'}`);
-      if (result.data_age_seconds !== null) {
-        const age = fmtAge(result.data_age_seconds);
-        const warn = result.data_age_seconds > 1800 ? ' \x1b[33m(stale)\x1b[0m' : '';
-        console.log(`Last sync: ${age}${warn}`);
-      } else {
-        console.log(`Last sync: never`);
-      }
+      console.log(`Last sync: ${result.data_age_seconds !== null ? fmtAge(result.data_age_seconds) : 'never'}`);
       console.log(`Polling:   every ${result.poll_interval_seconds}s`);
-      if (result.consecutive_failures > 0) {
-        console.log(`Failures:  \x1b[33m${result.consecutive_failures} consecutive (backing off)\x1b[0m`);
-      }
-      if (result.rate_limit) {
-        const resetMin = Math.floor((result.rate_limit.reset_at - Math.floor(Date.now() / 1000)) / 60);
-        console.log(`GH API:    ${result.rate_limit.remaining} req remaining (resets in ${resetMin}m)`);
-      } else {
-        console.log(`GH API:    no data yet`);
-      }
-      console.log(`DB:        ${result.db_path}`);
+      if (result.consecutive_failures > 0) console.log(`Failures:  \x1b[33m${result.consecutive_failures}x\x1b[0m`);
+      if (result.rate_limit) console.log(`GH API:    ${result.rate_limit.remaining} req left`);
     } catch {
-      console.log('Daemon is not running. Start it with: devsync start');
+      console.log('Daemon is not running. Run: devsync');
     }
   });
 
-// ── who ──────────────────────────────────────────────────────────────────────
+// who
 program
   .command('who <file>')
-  .description('Show who is currently working on a file')
+  .description('Who is working on this file?')
   .option('--json', 'Output raw JSON')
   .action(async (file: string, opts: { json?: boolean }) => {
     const repo = getRepo();
@@ -213,16 +218,13 @@ program
       const result = await sendToDaemon('who_is_on', { repo, file }) as any;
       if (opts.json) { console.log(JSON.stringify(result, null, 2)); return; }
       if (result.entries.length === 0) {
-        console.log(`\x1b[90m${file}\x1b[0m`);
-        console.log('  No open PRs touching this file.');
+        console.log(`\x1b[90m${file}\x1b[0m — no open PRs touching this file.`);
         return;
       }
       console.log(`\x1b[1m${file}\x1b[0m\n`);
-      console.log('  Open PRs:');
       for (const e of result.entries) {
         const age = fmtAge(Math.floor(Date.now() / 1000) - e.updated_at);
-        const delta = `+${e.additions}/-${e.deletions}`;
-        console.log(`    PR #${e.pr_number.toString().padEnd(5)} @${e.author_login.padEnd(16)} ${e.branch.padEnd(35)} ${delta.padEnd(12)} ${age}`);
+        console.log(`  PR #${e.pr_number.toString().padEnd(5)} @${e.author_login.padEnd(16)} ${e.branch.padEnd(35)} +${e.additions}/-${e.deletions}  ${age}`);
       }
     } catch (err) {
       console.error(`Error: ${err instanceof Error ? err.message : err}`);
@@ -230,14 +232,13 @@ program
     }
   });
 
-// ── conflicts ────────────────────────────────────────────────────────────────
+// conflicts
 program
   .command('conflicts')
-  .description('Show detected conflicts across the team')
-  .option('--mine', 'Only show conflicts involving your current branch')
-  .option('--detail', 'Show shared files for each conflict')
+  .description('Show detected conflicts')
+  .option('--mine', 'Only your conflicts')
   .option('--json', 'Output raw JSON')
-  .action(async (opts: { mine?: boolean; detail?: boolean; json?: boolean }) => {
+  .action(async (opts: { mine?: boolean; json?: boolean }) => {
     const repo = getRepo();
     const currentBranch = getCurrentBranch();
     try {
@@ -249,13 +250,13 @@ program
       }
       if (opts.json) { console.log(JSON.stringify(conflicts, null, 2)); return; }
       if (conflicts.length === 0) {
-        console.log(opts.mine ? `\x1b[32m✓\x1b[0m No conflicts for branch: ${currentBranch}` : '\x1b[32m✓\x1b[0m No conflicts detected');
+        console.log('\x1b[32m✓\x1b[0m No conflicts detected');
         return;
       }
-      console.log(`\x1b[1m${conflicts.length} conflict${conflicts.length !== 1 ? 's' : ''} detected\x1b[0m\n`);
+      console.log(`\x1b[1m${conflicts.length} conflict${conflicts.length !== 1 ? 's' : ''}\x1b[0m\n`);
       for (const c of conflicts) {
-        console.log(`  ${severityColor(c.severity).padEnd(20)}  @${c.author_a.padEnd(14)} PR #${c.pr_number_a}  ↔  @${c.author_b.padEnd(14)} PR #${c.pr_number_b}`);
-        console.log(`  \x1b[90m${c.branch_a}\x1b[0m  vs  \x1b[90m${c.branch_b}\x1b[0m\n`);
+        console.log(`  ${severityColor(c.severity).padEnd(20)}  @${c.author_a.padEnd(14)} ↔ @${c.author_b.padEnd(14)}`);
+        console.log(`  \x1b[90m${c.branch_a} vs ${c.branch_b}\x1b[0m\n`);
       }
     } catch (err) {
       console.error(`Error: ${err instanceof Error ? err.message : err}`);
@@ -263,10 +264,10 @@ program
     }
   });
 
-// ── prs ──────────────────────────────────────────────────────────────────────
+// prs
 program
   .command('prs')
-  .description('List all open PRs for this repo')
+  .description('List open PRs')
   .option('--json', 'Output raw JSON')
   .action(async (opts: { json?: boolean }) => {
     const repo = getRepo();
@@ -274,21 +275,20 @@ program
       const { sendToDaemon } = await import('../mcp/daemon-client.js');
       const result = await sendToDaemon('get_prs', { repo }) as any;
       if (opts.json) { console.log(JSON.stringify(result.prs, null, 2)); return; }
-      if (result.prs.length === 0) { console.log('No open PRs found.'); return; }
-      const active = result.prs.filter((p: any) => p.is_stale === 0);
-      const stale = result.prs.filter((p: any) => p.is_stale === 1);
+      if (result.prs.length === 0) { console.log('No open PRs.'); return; }
+      const active = result.prs.filter((p: any) => !p.is_stale);
+      const stale = result.prs.filter((p: any) => p.is_stale);
       if (active.length > 0) {
-        console.log(`\x1b[1mActive PRs (${active.length})\x1b[0m\n`);
+        console.log(`\x1b[1mActive (${active.length})\x1b[0m\n`);
         for (const p of active) {
-          const age = p.last_commit_at ? fmtAge(Math.floor(Date.now() / 1000) - p.last_commit_at) : 'unknown';
+          const age = p.last_commit_at ? fmtAge(Math.floor(Date.now() / 1000) - p.last_commit_at) : '?';
           console.log(`  #${p.pr_number.toString().padEnd(5)} @${p.author_login.padEnd(14)} ${fmtScore(p.activity_score).padEnd(8)} ${p.head_branch.padEnd(36)} ${age}`);
-          console.log(`         \x1b[90m${p.title}\x1b[0m`);
         }
       }
       if (stale.length > 0) {
-        console.log(`\n\x1b[90mStale PRs (${stale.length})\x1b[0m`);
+        console.log(`\n\x1b[90mStale (${stale.length})\x1b[0m`);
         for (const p of stale) {
-          const age = p.last_commit_at ? fmtAge(Math.floor(Date.now() / 1000) - p.last_commit_at) : 'unknown';
+          const age = p.last_commit_at ? fmtAge(Math.floor(Date.now() / 1000) - p.last_commit_at) : '?';
           console.log(`  \x1b[90m#${p.pr_number.toString().padEnd(5)} @${p.author_login.padEnd(14)} ${p.head_branch.padEnd(36)} ${age}\x1b[0m`);
         }
       }
@@ -298,33 +298,13 @@ program
     }
   });
 
-// ── sync ─────────────────────────────────────────────────────────────────────
-program
-  .command('sync')
-  .description('Force an immediate sync with GitHub')
-  .action(async () => {
-    const repo = getRepo();
-    try {
-      const { sendToDaemon } = await import('../mcp/daemon-client.js');
-      const t0 = Date.now();
-      process.stdout.write('Syncing...');
-      await sendToDaemon('trigger_sync', { repo });
-      await new Promise(r => setTimeout(r, 3000));
-      const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
-      process.stdout.write(`\r\x1b[32m✓\x1b[0m Sync triggered (${elapsed}s)\n`);
-    } catch (err) {
-      console.error(`Error: ${err instanceof Error ? err.message : err}`);
-      process.exit(1);
-    }
-  });
-
-// ── log ──────────────────────────────────────────────────────────────────────
+// log
 program
   .command('log <title>')
   .description('Log a team decision')
   .option('-t, --type <type>', 'Decision type', 'architecture')
-  .option('-b, --body <body>', 'Decision body/rationale')
-  .option('-f, --files <files>', 'Comma-separated list of relevant files')
+  .option('-b, --body <body>', 'Decision body')
+  .option('-f, --files <files>', 'Comma-separated files')
   .action(async (title: string, opts: { type: string; body?: string; files?: string }) => {
     const { writeDecision } = await import('../decisions/writer.js');
     try {
@@ -333,80 +313,46 @@ program
       const body = opts.body ?? title;
       const files = opts.files ? opts.files.split(',').map(f => f.trim()) : undefined;
       const filePath = writeDecision({ type: opts.type as any, title, body, author, context: files ? { files } : undefined });
-      console.log(`\x1b[32m✓\x1b[0m Decision logged`);
-      console.log(`  ${filePath}`);
+      console.log(`\x1b[32m✓\x1b[0m Decision logged: ${filePath}`);
     } catch (err) {
       console.error(`Error: ${err instanceof Error ? err.message : err}`);
       process.exit(1);
     }
   });
 
-// ── mcp ──────────────────────────────────────────────────────────────────────
+// stop
 program
-  .command('mcp')
-  .description('Start the MCP server (used by AI IDEs — connects via stdio)')
-  .action(async () => {
-    const { startMcpServer } = await import('../mcp/server.js');
-    await startMcpServer();
-  });
-
-// ── web ──────────────────────────────────────────────────────────────────────
-program
-  .command('web')
-  .description('Open the web dashboard (without daemon)')
-  .option('-p, --port <port>', 'Port to listen on', '7391')
-  .action(async (opts: { port: string }) => {
-    const { startWebServer } = await import('../web/server/index.js');
-    await startWebServer({ port: parseInt(opts.port) });
-  });
-
-// ── daemon ───────────────────────────────────────────────────────────────────
-const daemonCmd = program
-  .command('daemon')
-  .description('Manage the DevSync daemon');
-
-daemonCmd
-  .command('start')
-  .description('Start the daemon in the foreground')
-  .action(async () => {
-    const { startDaemon } = await import('../daemon/index.js');
-    await startDaemon();
-  });
-
-daemonCmd
   .command('stop')
-  .description('Stop the running daemon')
+  .description('Stop the daemon and persistent MCP service')
   .action(async () => {
-    try {
-      const { sendToDaemon } = await import('../mcp/daemon-client.js');
-      await sendToDaemon('ping', {});
-      const lockFile = join(homedir(), '.devsync', 'server.lock');
-      if (existsSync(lockFile)) {
-        const pid = parseInt(readFileSync(lockFile, 'utf-8').trim());
-        if (!isNaN(pid)) {
-          process.kill(pid, 'SIGTERM');
-          console.log(`Daemon stopped (PID ${pid})`);
-        }
+    if (platform() === 'linux') {
+      try {
+        execSync('systemctl --user stop devsync-mcp', { stdio: 'ignore' });
+      } catch { /* service may not be installed */ }
+    } else if (platform() === 'darwin') {
+      const mcpPlist = join(
+        homedir(),
+        'Library',
+        'LaunchAgents',
+        'com.devsync.mcp.plist',
+      );
+      if (existsSync(mcpPlist)) {
+        try {
+          execSync(`launchctl unload ${JSON.stringify(mcpPlist)}`, {
+            stdio: 'ignore',
+          });
+        } catch { /* service may already be stopped */ }
       }
-    } catch {
-      console.log('Daemon is not running.');
     }
-  });
 
-// ── stop (top-level) ─────────────────────────────────────────────────────────
-program
-  .command('stop')
-  .description('Stop DevSync (daemon + web server)')
-  .action(async () => {
-    const lockFile = join(homedir(), '.devsync', 'server.lock');
-    if (existsSync(lockFile)) {
-      const pid = parseInt(readFileSync(lockFile, 'utf-8').trim());
+    if (existsSync(LOCK_FILE)) {
+      const pid = parseInt(readFileSync(LOCK_FILE, 'utf-8').trim());
       if (!isNaN(pid)) {
         try {
           process.kill(pid, 'SIGTERM');
           console.log(`DevSync stopped (PID ${pid})`);
         } catch {
-          console.log('Process not found — cleaning up lock file.');
+          console.log('Process not found — cleaning up.');
         }
       }
     } else {
@@ -414,25 +360,161 @@ program
     }
   });
 
-// ── dashboard ───────────────────────────────────────────────────────────────
+// web
 program
-  .command('dashboard')
-  .description('Open the interactive terminal dashboard')
-  .action(async () => {
-    const { startDashboard } = await import('../dashboard/index.js');
-    startDashboard();
+  .command('web')
+  .description('Open web dashboard')
+  .option('-p, --port <port>', 'Port', '7391')
+  .action(async (opts: { port: string }) => {
+    const { startWebServer } = await import('../web/server/index.js');
+    const service = await startWebServer({
+      port: Number.parseInt(opts.port),
+      openBrowser: true,
+    });
+
+    const shutdown = async () => {
+      await service.close();
+      process.exit(0);
+    };
+    process.once('SIGINT', () => void shutdown());
+    process.once('SIGTERM', () => void shutdown());
+    await new Promise(() => {});
   });
 
-// Default: open dashboard (or help if not initialized)
-program.action(async () => {
-  const configPath = join(process.cwd(), '.devsync', 'config.json');
-  if (!existsSync(configPath)) {
-    program.help();
-    return;
-  }
-  const { startDashboard } = await import('../dashboard/index.js');
-  startDashboard();
-});
+// mcp
+program
+  .command('mcp')
+  .description('Start the authenticated Streamable HTTP MCP service')
+  .option('--host <host>', 'Bind host', process.env.DEVSYNC_MCP_HOST ?? '127.0.0.1')
+  .option('-p, --port <port>', 'Bind port', process.env.DEVSYNC_MCP_PORT ?? '7392')
+  .option(
+    '--allowed-hosts <hosts>',
+    'Comma-separated Host header allowlist',
+    process.env.DEVSYNC_MCP_ALLOWED_HOSTS,
+  )
+  .option(
+    '--allowed-origins <origins>',
+    'Comma-separated browser Origin allowlist',
+    process.env.DEVSYNC_MCP_ALLOWED_ORIGINS,
+  )
+  .action(async (opts: {
+    host: string;
+    port: string;
+    allowedHosts?: string;
+    allowedOrigins?: string;
+  }) => {
+    const { getOrCreateMcpToken, MCP_TOKEN_PATH } = await import(
+      '../mcp/auth-token.js'
+    );
+    const { startMcpHttpServer } = await import('../mcp/http-server.js');
+    const service = await startMcpHttpServer({
+      host: opts.host,
+      port: Number.parseInt(opts.port, 10),
+      token: getOrCreateMcpToken(),
+      allowedHosts: opts.allowedHosts
+        ?.split(',')
+        .map((value) => value.trim())
+        .filter(Boolean),
+      allowedOrigins: opts.allowedOrigins
+        ?.split(',')
+        .map((value) => value.trim())
+        .filter(Boolean),
+    });
+    console.log(`DevSync MCP bearer token: ${MCP_TOKEN_PATH}`);
+
+    const shutdown = async () => {
+      await service.close();
+      process.exit(0);
+    };
+    process.once('SIGINT', () => void shutdown());
+    process.once('SIGTERM', () => void shutdown());
+    await new Promise(() => {});
+  });
+
+// uninstall
+program
+  .command('uninstall')
+  .description('Remove DevSync completely')
+  .action(async () => {
+    const chalk = (await import('chalk')).default;
+    console.log(`\n  ${chalk.red('Removing DevSync...')}\n`);
+
+    // 1. Kill daemon
+    if (existsSync(LOCK_FILE)) {
+      try {
+        const pid = parseInt(readFileSync(LOCK_FILE, 'utf-8').trim());
+        process.kill(pid, 'SIGTERM');
+        console.log(`  ${chalk.green('✓')} Daemon stopped (PID ${pid})`);
+      } catch { /* already dead */ }
+    }
+
+    const { rmSync } = await import('node:fs');
+    // 2. Remove ~/.devsync (database, socket, lock, token)
+    if (existsSync(DEVSYNC_DIR)) {
+      rmSync(DEVSYNC_DIR, { recursive: true, force: true });
+      console.log(`  ${chalk.green('✓')} Removed ~/.devsync`);
+    }
+
+    // 3. Remove project .devsync config
+    const projectDir = join(process.cwd(), '.devsync');
+    if (existsSync(projectDir)) {
+      rmSync(projectDir, { recursive: true, force: true });
+      console.log(`  ${chalk.green('✓')} Removed .devsync/ from project`);
+    }
+
+    // 4. Remove systemd/launchd service
+    const os = platform();
+    if (os === 'linux') {
+      const servicePaths = [
+        join(homedir(), '.config', 'systemd', 'user', 'devsync.service'),
+        join(homedir(), '.config', 'systemd', 'user', 'devsync-mcp.service'),
+      ];
+      try { execSync('systemctl --user disable --now devsync 2>/dev/null', { encoding: 'utf-8' }); } catch {}
+      try { execSync('systemctl --user disable --now devsync-mcp 2>/dev/null', { encoding: 'utf-8' }); } catch {}
+      for (const servicePath of servicePaths) {
+        if (!existsSync(servicePath)) continue;
+        rmSync(servicePath, { force: true });
+      }
+      try { execSync('systemctl --user daemon-reload 2>/dev/null', { encoding: 'utf-8' }); } catch {}
+      console.log(`  ${chalk.green('✓')} Removed systemd services`);
+    } else if (os === 'darwin') {
+      const plistPaths = [
+        join(homedir(), 'Library', 'LaunchAgents', 'com.devsync.daemon.plist'),
+        join(homedir(), 'Library', 'LaunchAgents', 'com.devsync.mcp.plist'),
+      ];
+      for (const plistPath of plistPaths) {
+        if (!existsSync(plistPath)) continue;
+        try { execSync(`launchctl unload ${plistPath} 2>/dev/null`, { encoding: 'utf-8' }); } catch {}
+        rmSync(plistPath, { force: true });
+      }
+      console.log(`  ${chalk.green('✓')} Removed LaunchAgents`);
+    }
+
+    // 5. Unlink global binary
+    try {
+      execSync('npm unlink -g devsync 2>/dev/null', { encoding: 'utf-8' });
+      console.log(`  ${chalk.green('✓')} Unlinked global binary`);
+    } catch { /* might not be linked */ }
+
+    console.log(`\n  ${chalk.green('Done.')} DevSync completely removed.\n`);
+  });
+
+// Hidden: init (for re-running setup)
+program
+  .command('init', { hidden: true })
+  .action(async () => {
+    const { runInitWizard } = await import('../init/wizard.js');
+    await runInitWizard();
+  });
+
+// Hidden: daemon start (for systemd/launchd)
+program
+  .command('daemon', { hidden: true })
+  .command('start')
+  .action(async () => {
+    const { startDaemon } = await import('../daemon/index.js');
+    await startDaemon();
+  });
 
 program.parseAsync(process.argv).catch((err) => {
   console.error('Error:', err);

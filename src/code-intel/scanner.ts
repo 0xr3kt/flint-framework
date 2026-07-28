@@ -1,42 +1,12 @@
 import { readdirSync, statSync, readFileSync, existsSync } from 'node:fs';
-import { join, relative, extname } from 'node:path';
+import { join, relative } from 'node:path';
 import type { ScannedFile } from './types.js';
+import { isSupportedSourcePath } from './parser.js';
 
 const ALWAYS_SKIP = new Set([
   'node_modules', 'dist', '.git', 'vendor', 'coverage',
   '__pycache__', '.next', '.nuxt', '.output', '.cache', '.turbo',
   '.svelte-kit', '.vercel', '.netlify', '.venv', 'venv', 'env',
-]);
-
-const SUPPORTED_EXTENSIONS = new Set([
-  // JavaScript / TypeScript
-  '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs',
-  // Python
-  '.py',
-  // Java
-  '.java',
-  // C / C++
-  '.c', '.cpp', '.cc', '.cxx', '.h', '.hpp', '.hxx', '.hh',
-  // C#
-  '.cs',
-  // Go
-  '.go',
-  // Ruby
-  '.rb', '.rake', '.gemspec',
-  // Rust
-  '.rs',
-  // PHP
-  '.php', '.phtml', '.php3', '.php4', '.php5', '.php8',
-  // Kotlin
-  '.kt', '.kts',
-  // Swift
-  '.swift',
-  // Dart
-  '.dart',
-  // Vue
-  '.vue',
-  // COBOL
-  '.cbl', '.cob', '.cpy', '.cobol',
 ]);
 
 const MAX_FILE_SIZE = 1024 * 1024; // 1MB
@@ -96,8 +66,7 @@ export function scanRepository(repoPath: string): ScannedFile[] {
       if (stat.isDirectory()) {
         if (!shouldSkipDir(entry, gitignore)) walk(fullPath);
       } else if (stat.isFile()) {
-        const ext = extname(entry);
-        if (!SUPPORTED_EXTENSIONS.has(ext)) continue;
+        if (!isSupportedSourcePath(entry)) continue;
         if (stat.size > MAX_FILE_SIZE) continue;
 
         const rel = relative(repoPath, fullPath);

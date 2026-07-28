@@ -191,7 +191,6 @@ CREATE TABLE IF NOT EXISTS symbols (
   content TEXT,
   indexed_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_sym_file ON symbols(repo, file_path);
 CREATE INDEX IF NOT EXISTS idx_sym_name ON symbols(repo, name);
 CREATE INDEX IF NOT EXISTS idx_sym_lines ON symbols(repo, file_path, start_line, end_line);
 CREATE INDEX IF NOT EXISTS idx_sym_parent ON symbols(parent_id);
@@ -207,7 +206,6 @@ CREATE TABLE IF NOT EXISTS symbol_refs (
   resolution_tier INTEGER,
   UNIQUE(repo, source_id, target_id, type)
 );
-CREATE INDEX IF NOT EXISTS idx_refs_source ON symbol_refs(repo, source_id);
 CREATE INDEX IF NOT EXISTS idx_refs_target ON symbol_refs(repo, target_id);
 
 -- import_map: cross-file import resolution

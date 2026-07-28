@@ -43,7 +43,12 @@ export function getImpact(
       // Fetch symbol details for this depth
       const detailPlaceholders = nextFrontier.map(() => '?').join(',');
       const details = db.prepare(
-        `SELECT * FROM symbols WHERE id IN (${detailPlaceholders})`
+        `SELECT id, repo, file_path AS filePath, name, kind,
+                start_line AS startLine, end_line AS endLine,
+                is_exported AS isExported, parent_id AS parentId,
+                parameter_count AS parameterCount, return_type AS returnType,
+                is_async AS isAsync, content, indexed_at AS indexedAt
+         FROM symbols WHERE id IN (${detailPlaceholders})`
       ).all(...nextFrontier) as SymbolInfo[];
       byDepth[depth] = details;
     }

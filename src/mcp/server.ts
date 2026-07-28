@@ -1,112 +1,169 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { z } from 'zod';
-import { sendToDaemon } from './daemon-client.js';
-import { registerAdditionalTools } from './tools.js';
-import { registerDecisionTools } from './decision-tools.js';
-import type { ConflictAlert } from '../types.js';
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import type { ConflictAlert } from "../types.js";
+import {
+  briefParam,
+  compact,
+  formatParam,
+  makePathShortener,
+  maxItemsParam,
+  resolveMaxItems,
+  toolResult,
+} from "./compact.js";
+import { sendToDaemon } from "./daemon-client.js";
+import { registerDecisionTools } from "./decision-tools.js";
+import {
+  READ_ONLY_TOOL_ANNOTATIONS,
+  WRITE_TOOL_ANNOTATIONS,
+  registerTool,
+} from "./tool-contract.js";
+import { registerAdditionalTools } from "./tools.js";
 
-const server = new McpServer({
-  name: 'devsync',
-  version: '0.1.0',
-});
+export function createDevSyncMcpServer(): McpServer {
+  const server = new McpServer({
+    name: "devsync",
+    version: "0.1.0",
+  });
 
-// ─── Tool: devsync_context ───────────────────────────────────────────────────
-server.tool(
-  'devsync_context',
-  'Get the team context summary for a repository. Shows who is working on what, active conflicts, and recent decisions. Use detail="micro" for a quick overview, "standard" for full PR details (default), "full" for everything including stale PRs.',
-  {
-    repo: z.string().describe('Repository in "owner/repo" format'),
-    detail: z
-      .enum(['micro', 'standard', 'full'])
-      .optional()
-      .default('standard')
-      .describe('Level of detail'),
-  },
-  async ({ repo, detail }) => {
-    const result = await sendToDaemon<{
-      content: string;
-      generated_at: number;
-      data_age_seconds: number;
-      sync_complete: boolean;
-    }>('get_context', { repo, tier: detail });
+  registerTool(
+    server,
+    "conflicts",
+    "Open PR conflicts for this repo.",
+    {
+      repo: z.string().describe('Repository in "owner/repo" format'),
+      brief: briefParam,
+      max_items: maxItemsParam,
+      format: formatParam,
+    },
+    READ_ONLY_TOOL_ANNOTATIONS,
+    async ({ repo, brief, max_items, format }) => {
+      const result = await sendToDaemon<{
+        conflicts: ConflictAlert[];
+        data_age_seconds: number | null;
+        sync_complete: boolean;
+      }>("get_conflicts", { repo });
 
-    const ageNote =
-      result.data_age_seconds > 600
-        ? `\n\n_Note: Context is ${Math.floor(result.data_age_seconds / 60)} minutes old._`
-        : '';
+      const maxItems = resolveMaxItems(max_items, brief);
+      const shorten = brief
+        ? makePathShortener(
+            result.conflicts.flatMap((conflict) => conflict.shared_files),
+          )
+        : (filePath: string) => filePath;
 
-    const syncNote = !result.sync_complete
-      ? '\n\n_DevSync is still performing its initial sync. Data may be incomplete._'
-      : '';
+      const text =
+        result.conflicts.length === 0
+          ? compact(repo, "0 conflicts")
+          : [
+              compact(
+                repo,
+                `${result.conflicts.length} conflicts`,
+                result.data_age_seconds !== null
+                  ? `${Math.floor(result.data_age_seconds / 60)}m old`
+                  : undefined,
+                result.sync_complete ? undefined : "syncing",
+              ),
+              ...result.conflicts
+                .slice(0, maxItems)
+                .map((conflict) =>
+                  compact(
+                    conflict.severity,
+                    `@${conflict.author_a}`,
+                    conflict.branch_a,
+                    "<->",
+                    `@${conflict.author_b}`,
+                    conflict.branch_b,
+                    `PR #${conflict.pr_number_a}/${conflict.pr_number_b}`,
+                    conflict.shared_files.slice(0, 3).map(shorten).join(", "),
+                    conflict.shared_files.length > 3
+                      ? `+${conflict.shared_files.length - 3} more`
+                      : undefined,
+                  ),
+                ),
+              ...(result.conflicts.length > maxItems
+                ? [`+${result.conflicts.length - maxItems} more`]
+                : []),
+            ].join("\n");
 
-    return {
-      content: [
+      return toolResult(
+        format,
         {
-          type: 'text' as const,
-          text: result.content + ageNote + syncNote,
+          repo,
+          total: result.conflicts.length,
+          data_age_seconds: result.data_age_seconds,
+          sync_complete: result.sync_complete,
+          items: result.conflicts,
         },
-      ],
-    };
-  },
-);
-
-// ─── Tool: devsync_conflicts ─────────────────────────────────────────────────
-server.tool(
-  'devsync_conflicts',
-  'Get all unacknowledged conflict alerts for a repository. Conflicts occur when two open PRs touch the same files. Returns severity (low/medium/high/critical), involved authors, and contested files.',
-  {
-    repo: z.string().describe('Repository in "owner/repo" format'),
-  },
-  async ({ repo }) => {
-    const result = await sendToDaemon<{
-      conflicts: ConflictAlert[];
-      data_age_seconds: number | null;
-      sync_complete: boolean;
-    }>('get_conflicts', { repo });
-
-    if (result.conflicts.length === 0) {
-      return {
-        content: [{ type: 'text' as const, text: `No open conflicts detected for ${repo}.` }],
-      };
-    }
-
-    const lines: string[] = [`# Conflicts for ${repo}`, ''];
-
-    for (const c of result.conflicts) {
-      const severityEmoji =
-        c.severity === 'critical' ? '🔴' :
-        c.severity === 'high'     ? '🟠' :
-        c.severity === 'medium'   ? '🟡' : '🟢';
-
-      lines.push(
-        `${severityEmoji} **[${c.severity.toUpperCase()}]** @${c.author_a} ↔ @${c.author_b}`,
+        text,
       );
-      lines.push(`  PR #${c.pr_number_a} (\`${c.branch_a}\`) vs PR #${c.pr_number_b} (\`${c.branch_b}\`)`);
-      lines.push(`  Files: ${c.shared_files.map((f) => `\`${f}\``).join(', ')}`);
-      lines.push('');
-    }
+    },
+  );
 
-    if (!result.sync_complete) {
-      lines.push('_Initial sync in progress — more conflicts may be detected shortly._');
-    }
+  registerAdditionalTools(server);
+  registerDecisionTools(server);
 
-    return {
-      content: [{ type: 'text' as const, text: lines.join('\n') }],
-    };
-  },
-);
+  registerTool(
+    server,
+    "ui",
+    "Start, inspect, or stop the local DevSync UI. When a user asks to open the UI, use action=start and present the returned URL.",
+    {
+      action: z.enum(["start", "status", "stop"]).optional().default("start"),
+      repo: z.string().optional().describe('Repository in "owner/repo" format'),
+      port: z.number().int().min(0).max(65_535).optional(),
+      format: formatParam,
+    },
+    WRITE_TOOL_ANNOTATIONS,
+    async ({ action, repo, port, format }) => {
+      const { getRunningWebServer, startWebServer, stopWebServer } =
+        await import("../web/server/index.js");
 
-// Register remaining tools from other modules
-registerAdditionalTools(server);
-registerDecisionTools(server);
+      if (action === "status") {
+        const service = getRunningWebServer();
+        return toolResult(
+          format,
+          {
+            running: Boolean(service),
+            url: service?.url ?? null,
+            repo: service?.repo ?? null,
+          },
+          service
+            ? `DevSync UI is running at ${service.url}`
+            : "DevSync UI is off.",
+        );
+      }
 
-// ─── Start server ─────────────────────────────────────────────────────────────
-export async function startMcpServer(): Promise<void> {
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  // Keep process alive
-  process.stdin.resume();
+      if (action === "stop") {
+        const service = getRunningWebServer();
+        const stopped = await stopWebServer();
+        return toolResult(
+          format,
+          {
+            running: false,
+            stopped,
+            url: service?.url ?? null,
+            repo: service?.repo ?? null,
+          },
+          stopped ? "DevSync UI stopped." : "DevSync UI was already off.",
+        );
+      }
+
+      const existing = getRunningWebServer();
+      const service = await startWebServer({
+        repo,
+        port,
+        openBrowser: false,
+      });
+      return toolResult(
+        format,
+        {
+          running: true,
+          started: !existing,
+          url: service.url,
+          repo: service.repo,
+        },
+        `${existing ? "DevSync UI is already running" : "DevSync UI started"} at ${service.url}`,
+      );
+    },
+  );
+
+  return server;
 }
-
-export { server };

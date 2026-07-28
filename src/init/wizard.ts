@@ -6,6 +6,7 @@ import {
   existsSync,
   readFileSync,
   appendFileSync,
+  chmodSync,
 } from 'node:fs';
 import { homedir, platform } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -14,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { detectGitRepo, writeConfig, getDevSyncDir } from './config.js';
 import { saveGitHubToken } from '../auth/token.js';
 import { deviceFlowAuth, openBrowser } from '../auth/device-flow.js';
+import { getOrCreateMcpToken } from '../mcp/auth-token.js';
 import type { DevSyncConfig } from '../types.js';
 
 const HOME = homedir();
@@ -122,14 +124,14 @@ function devsyncBinPath(): string {
   }
 }
 
-function buildMcpEntry(binPath: string): object {
-  // If it's a direct path to devsync binary, use command directly
-  if (!binPath.startsWith('node ')) {
-    return { command: binPath, args: ['mcp'] };
-  }
-  // node + path fallback
-  const parts = binPath.split(' ');
-  return { command: parts[0]!, args: [...parts.slice(1), 'mcp'] };
+function buildMcpEntry(token: string): object {
+  return {
+    type: 'http',
+    url: 'http://127.0.0.1:7392/mcp',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  };
 }
 
 function detectIdes(): IdeConfig[] {
@@ -153,8 +155,8 @@ function detectIdes(): IdeConfig[] {
   return configs.filter((c) => c.detected);
 }
 
-function patchIdeConfig(ide: IdeConfig, binPath: string): void {
-  const mcpEntry = buildMcpEntry(binPath);
+function patchIdeConfig(ide: IdeConfig, token: string): void {
+  const mcpEntry = buildMcpEntry(token);
   const configDir = dirname(ide.configPath);
   mkdirSync(configDir, { recursive: true });
 
@@ -171,6 +173,7 @@ function patchIdeConfig(ide: IdeConfig, binPath: string): void {
   config.mcpServers = servers;
 
   writeFileSync(ide.configPath, JSON.stringify(config, null, 2) + '\n');
+  chmodSync(ide.configPath, 0o600);
 }
 
 // ── Step 3: Background service install ────────────────────────────────────────
@@ -214,10 +217,42 @@ function installLaunchAgent(binPath: string): void {
 
   writeFileSync(plistPath, plist);
 
+  const mcpPlistPath = join(plistDir, 'com.devsync.mcp.plist');
+  const mcpLogPath = join(HOME, '.devsync', 'mcp.log');
+  const mcpProgramArgs = isNodeFallback
+    ? `<string>node</string>\n\t\t${binPath.split(' ').slice(1).map(p => `<string>${p}</string>`).join('\n\t\t')}\n\t\t<string>mcp</string>`
+    : `<string>${binPath}</string>\n\t\t<string>mcp</string>`;
+  const mcpPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+\t<key>Label</key>
+\t<string>com.devsync.mcp</string>
+\t<key>ProgramArguments</key>
+\t<array>
+\t\t${mcpProgramArgs}
+\t</array>
+\t<key>RunAtLoad</key>
+\t<true/>
+\t<key>KeepAlive</key>
+\t<true/>
+\t<key>StandardOutPath</key>
+\t<string>${mcpLogPath}</string>
+\t<key>StandardErrorPath</key>
+\t<string>${mcpLogPath}</string>
+\t<key>WorkingDirectory</key>
+\t<string>${process.cwd()}</string>
+</dict>
+</plist>
+`;
+  writeFileSync(mcpPlistPath, mcpPlist);
+
   // Load it immediately
   try {
     spawnSync('launchctl', ['unload', plistPath], { encoding: 'utf-8' });
     spawnSync('launchctl', ['load', plistPath], { encoding: 'utf-8' });
+    spawnSync('launchctl', ['unload', mcpPlistPath], { encoding: 'utf-8' });
+    spawnSync('launchctl', ['load', mcpPlistPath], { encoding: 'utf-8' });
   } catch { /* ignore — will start on next login */ }
 }
 
@@ -226,7 +261,9 @@ function installSystemdService(binPath: string): void {
   mkdirSync(serviceDir, { recursive: true });
 
   const servicePath = join(serviceDir, 'devsync.service');
+  const mcpServicePath = join(serviceDir, 'devsync-mcp.service');
   const logPath = join(HOME, '.devsync', 'daemon.log');
+  const mcpLogPath = join(HOME, '.devsync', 'mcp.log');
 
   const execStart = binPath.startsWith('node ')
     ? `/usr/bin/env ${binPath} daemon start`
@@ -251,9 +288,33 @@ WantedBy=default.target
 
   writeFileSync(servicePath, service);
 
+  const mcpExecStart = binPath.startsWith('node ')
+    ? `/usr/bin/env ${binPath} mcp`
+    : `${binPath} mcp`;
+  const mcpService = `[Unit]
+Description=DevSync Streamable HTTP MCP service
+After=network.target devsync.service
+
+[Service]
+Type=simple
+ExecStart=${mcpExecStart}
+WorkingDirectory=${process.cwd()}
+Restart=on-failure
+RestartSec=5
+StandardOutput=append:${mcpLogPath}
+StandardError=append:${mcpLogPath}
+
+[Install]
+WantedBy=default.target
+`;
+  writeFileSync(mcpServicePath, mcpService);
+
   try {
     spawnSync('systemctl', ['--user', 'daemon-reload'], { encoding: 'utf-8' });
     spawnSync('systemctl', ['--user', 'enable', '--now', 'devsync'], { encoding: 'utf-8' });
+    spawnSync('systemctl', ['--user', 'enable', '--now', 'devsync-mcp'], {
+      encoding: 'utf-8',
+    });
   } catch { /* ignore */ }
 }
 
@@ -400,12 +461,13 @@ export async function runInitWizard(): Promise<void> {
 
   // 5. Patch IDE configs
   const binPath = devsyncBinPath();
+  const mcpToken = getOrCreateMcpToken();
   const ides = detectIdes();
   if (ides.length > 0) {
     console.log('\n  Detected AI IDEs:');
     for (const ide of ides) {
       try {
-        patchIdeConfig(ide, binPath);
+        patchIdeConfig(ide, mcpToken);
         console.log(`  ✓ ${ide.name} — MCP config updated`);
       } catch {
         console.log(`  ✗ ${ide.name} — could not patch (update manually)`);
