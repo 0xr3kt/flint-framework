@@ -1,0 +1,39 @@
+{
+  "name": "flint",
+  "version": "0.1.0",
+  "description": "Ultra-compressed communication mode. Cut filler. Keep technical accuracy.",
+  "author": {
+    "name": "Takezo49",
+    "url": "https://github.com/Takezo49"
+  },
+  "homepage": "https://github.com/Takezo49/flint",
+  "repository": "https://github.com/Takezo49/flint",
+  "license": "MIT",
+  "keywords": [
+    "productivity",
+    "communication",
+    "brevity",
+    "writing"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Flint",
+    "shortDescription": "Compact technical communication with full accuracy.",
+    "longDescription": "Ultra-compressed communication mode for Codex. Use fewer words. Keep exact technical substance.",
+    "developerName": "Takezo49",
+    "category": "Productivity",
+    "capabilities": [
+      "Write"
+    ],
+    "websiteURL": "https://github.com/Takezo49/flint",
+    "privacyPolicyURL": "https://github.com/Takezo49/flint/blob/main/README.md",
+    "termsOfServiceURL": "https://github.com/Takezo49/flint/blob/main/LICENSE",
+    "defaultPrompt": [
+      "Use Flint mode. Be concise and preserve exact technical detail."
+    ],
+    "composerIcon": "./assets/flint-small.svg",
+    "logo": "./assets/flint.svg",
+    "screenshots": [],
+    "brandColor": "#24EBD9"
+  }
+}

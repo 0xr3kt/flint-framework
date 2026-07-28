@@ -1,0 +1,22 @@
+{
+  "$schema": "../../schemas/flint-plugin.schema.json",
+  "schemaVersion": 1,
+  "id": "devsync.runtime",
+  "name": "DevSync Runtime",
+  "version": "0.1.0",
+  "description": "The shared DevSync MCP runtime used by DevSync capability plugins.",
+  "dependencies": [],
+  "conflicts": [],
+  "capabilities": {
+    "mcpServers": [
+      {
+        "id": "devsync",
+        "transport": "stdio",
+        "command": "devsync",
+        "args": ["mcp"],
+        "env": {}
+      }
+    ],
+    "skills": []
+  }
+}

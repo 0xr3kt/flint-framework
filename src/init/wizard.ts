@@ -16,6 +16,7 @@ import { detectGitRepo, writeConfig, getDevSyncDir } from './config.js';
 import { saveGitHubToken } from '../auth/token.js';
 import { deviceFlowAuth, openBrowser } from '../auth/device-flow.js';
 import { getOrCreateMcpToken } from '../mcp/auth-token.js';
+import { ensureBundledFlint } from '../flint/runtime.js';
 import type { DevSyncConfig } from '../types.js';
 
 const HOME = homedir();
@@ -336,6 +337,17 @@ function installBackgroundService(binPath: string): boolean {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 // openBrowser is imported from ../auth/device-flow.js
 
+async function installFlintRuntime(): Promise<void> {
+  const spinner = ora('Installing Flint agent runtime...').start();
+  try {
+    await ensureBundledFlint();
+    spinner.succeed('Flint installed for detected AI agents');
+  } catch (error) {
+    spinner.fail('Flint agent setup failed; existing agent configuration was preserved');
+    throw error;
+  }
+}
+
 // ── Main wizard ───────────────────────────────────────────────────────────────
 
 export async function runInitWizard(): Promise<void> {
@@ -353,6 +365,7 @@ export async function runInitWizard(): Promise<void> {
   // Check if already initialized
   if (existsSync(join(getDevSyncDir(), 'config.json'))) {
     repoSpinner.succeed(`Repo: ${detected.repo} (already initialized)`);
+    await installFlintRuntime();
     console.log('\n  ✓ DevSync is already set up in this repo.');
     console.log('  Run `devsync start` to launch the dashboard.\n');
     return;
@@ -487,7 +500,10 @@ export async function runInitWizard(): Promise<void> {
     serviceSpinner.warn('Could not install service (Windows not supported). Start manually: devsync daemon start');
   }
 
-  // 7. Done — print next steps
+  // 7. Install Flint for every detected AI agent
+  await installFlintRuntime();
+
+  // 8. Done — print next steps
   console.log('\n' + '─'.repeat(50));
   console.log(`\n  ✓ DevSync is ready${token ? `, @${login}` : ''}!\n`);
   console.log('  Next:');

@@ -1,0 +1,31 @@
+{
+  "name": "flint-shrink",
+  "version": "0.1.1",
+  "description": "MCP proxy that compresses prose fields (tool descriptions, etc.) using flint rules. Same accuracy, fewer context tokens.",
+  "license": "MIT",
+  "homepage": "https://github.com/Takezo49/flint",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Takezo49/flint.git",
+    "directory": "src/mcp-servers/flint-shrink"
+  },
+  "author": "Takezo49 and contributors",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "claude",
+    "flint",
+    "proxy",
+    "tokens"
+  ],
+  "main": "compress.js",
+  "bin": {
+    "flint-shrink": "index.js"
+  },
+  "files": [
+    "index.js",
+    "compress.js",
+    "spawn-options.js",
+    "README.md"
+  ]
+}

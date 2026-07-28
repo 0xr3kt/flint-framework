@@ -1,0 +1,19 @@
+{
+  "$schema": "../../schemas/flint-plugin.schema.json",
+  "schemaVersion": 1,
+  "id": "devsync.team-awareness",
+  "name": "DevSync Team Awareness",
+  "version": "0.1.0",
+  "description": "Local-first pull-request, ownership, conflict, and decision context.",
+  "dependencies": ["devsync.runtime"],
+  "conflicts": [],
+  "capabilities": {
+    "mcpServers": [],
+    "skills": [
+      {
+        "id": "devsync-team-awareness",
+        "source": "skills/devsync-team-awareness"
+      }
+    ]
+  }
+}

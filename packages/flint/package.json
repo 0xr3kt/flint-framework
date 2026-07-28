@@ -1,0 +1,40 @@
+{
+  "name": "devsync-flint",
+  "version": "0.1.0",
+  "description": "Composable development runtime for AI coding agents.",
+  "license": "MIT",
+  "author": "Takezo49 and contributors",
+  "homepage": "https://github.com/Takezo49/flint",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Takezo49/flint.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Takezo49/flint/issues"
+  },
+  "main": "./src/flint/gateway.js",
+  "bin": {
+    "flint": "./bin/flint.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test tests/installer/*.test.mjs tests/flint/*.test.mjs",
+    "test:flint": "node --test tests/flint/*.test.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "agents/",
+    "skills/",
+    "plugins/",
+    "commands/",
+    "presets/",
+    "schemas/",
+    "dist/flint.skill",
+    "README.md",
+    "NOTICE",
+    "LICENSE"
+  ]
+}

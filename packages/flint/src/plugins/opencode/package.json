@@ -1,0 +1,8 @@
+{
+  "name": "flint-opencode-plugin",
+  "version": "0.1.0",
+  "description": "Flint plugin for OpenCode with adaptive communication and slash commands",
+  "type": "module",
+  "main": "plugin.js",
+  "private": true
+}

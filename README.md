@@ -232,6 +232,9 @@ npm install -g devsync
 npx devsync init
 ```
 
+Flint ships inside DevSync. The install provides both `devsync` and `flint`;
+`devsync init` activates Flint for every detected supported AI agent.
+
 ## Setup (30 seconds)
 
 ```bash
@@ -246,6 +249,7 @@ devsync                  # daemon + code indexer + dashboards
 3. Finds your collaborators automatically
 4. Patches your AI IDE with the authenticated Streamable HTTP MCP URL
 5. Installs persistent daemon and MCP services that start on login
+6. Installs Flint skills and reconciles its DevSync MCP integration
 
 ## Three Ways to Use It
 
@@ -322,6 +326,9 @@ devsync log <title>       # Record a team decision
 devsync mcp               # Start authenticated Streamable HTTP MCP service
 devsync web               # Start web dashboard only
 devsync daemon start      # Start daemon only
+
+flint status              # Show active Flint plugins and agents
+flint presets list        # List bundled development presets
 ```
 
 ---

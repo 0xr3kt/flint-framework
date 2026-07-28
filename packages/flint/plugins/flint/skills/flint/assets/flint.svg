@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Flint">
+  <rect width="128" height="128" rx="24" fill="#07110F"/>
+  <path d="M24 94 52 26l15 33 37-25-29 68-16-34z" fill="#24EBD9"/>
+  <path d="m52 26 15 33-8 9-13-25z" fill="#B9FFF8"/>
+  <circle cx="103" cy="27" r="5" fill="#FFFFFF"/>
+</svg>

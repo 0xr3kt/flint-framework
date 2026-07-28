@@ -1,0 +1,19 @@
+{
+  "$schema": "../../schemas/flint-plugin.schema.json",
+  "schemaVersion": 1,
+  "id": "devsync.code-intelligence",
+  "name": "DevSync Code Intelligence",
+  "version": "0.1.0",
+  "description": "Repository search, call graphs, impact analysis, process tracing, and safe refactoring.",
+  "dependencies": ["devsync.runtime"],
+  "conflicts": [],
+  "capabilities": {
+    "mcpServers": [],
+    "skills": [
+      {
+        "id": "devsync-code-intelligence",
+        "source": "skills/devsync-code-intelligence"
+      }
+    ]
+  }
+}

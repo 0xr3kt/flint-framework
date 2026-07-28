@@ -1,0 +1,10 @@
+Flint is derived from Caveman:
+https://github.com/JuliusBrussee/caveman
+
+Caveman is Copyright (c) 2026 Julius Brussee and is licensed under the
+MIT License. The original license and copyright notice are retained in
+LICENSE. The upstream project history is available through the `upstream`
+Git remote in development checkouts.
+
+Flint's plugin runtime, manifests, presets, and DevSync integrations are
+separate additions maintained by Takezo49 and Flint contributors.

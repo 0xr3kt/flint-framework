@@ -22,15 +22,22 @@
     "ai-agents"
   ],
   "bin": {
-    "devsync": "./dist/src/bin/devsync.js"
+    "devsync": "./dist/src/bin/devsync.js",
+    "flint": "./dist/src/bin/flint.js"
   },
+  "workspaces": [
+    "packages/flint"
+  ],
+  "bundleDependencies": [
+    "devsync-flint"
+  ],
   "files": [
     "dist",
     "MCP_SETUP.md"
   ],
   "scripts": {
     "clean": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\"",
-    "build": "npm run clean && tsc && vite build --config src/web/client/vite.config.ts && cp src/db/schema.sql dist/src/db/schema.sql",
+    "build": "npm run clean && tsc && vite build --config src/web/client/vite.config.ts && cp src/db/schema.sql dist/src/db/schema.sql && node scripts/finalize-build.mjs",
     "build:web": "vite build --config src/web/client/vite.config.ts",
     "dev:web": "vite --config src/web/client/vite.config.ts",
     "dev": "tsx watch src/daemon/index.ts",
@@ -50,6 +57,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "commander": "^12.0.0",
+    "devsync-flint": "file:packages/flint",
     "dotenv": "^16.4.5",
     "express": "^5.2.1",
     "force-graph": "^1.51.2",

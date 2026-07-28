@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "presets": {
+    "minimal": {
+      "description": "Adaptive concise context without additional services.",
+      "plugins": ["flint.context"]
+    },
+    "intelligence": {
+      "description": "Flint context plus DevSync code intelligence.",
+      "plugins": ["flint.context", "devsync.code-intelligence"]
+    },
+    "team": {
+      "description": "Code intelligence and local-first team awareness.",
+      "plugins": [
+        "flint.context",
+        "devsync.code-intelligence",
+        "devsync.team-awareness"
+      ]
+    },
+    "full": {
+      "description": "Every bundled Flint and DevSync capability.",
+      "plugins": [
+        "flint.context",
+        "devsync.code-intelligence",
+        "devsync.team-awareness"
+      ]
+    }
+  }
+}

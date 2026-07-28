@@ -1,0 +1,19 @@
+{
+  "$schema": "../../schemas/flint-plugin.schema.json",
+  "schemaVersion": 1,
+  "id": "flint.context",
+  "name": "Flint Context",
+  "version": "0.1.0",
+  "description": "Adaptive concise communication that preserves technical precision.",
+  "dependencies": [],
+  "conflicts": [],
+  "capabilities": {
+    "mcpServers": [],
+    "skills": [
+      {
+        "id": "flint",
+        "source": "skills/flint"
+      }
+    ]
+  }
+}
