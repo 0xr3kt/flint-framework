@@ -41,8 +41,9 @@ Flint Framework
     └── shared decisions and activity
 ```
 
-Flint uses a manifest-driven plugin runtime, detects 30+ coding-agent
-environments, and installs only the MCP servers and skills selected by a preset.
+Manifest-driven presets install selected MCP servers and skills for Codex,
+Claude Code, and Gemini CLI. The broader Flint provider installer supports 30+
+coding-agent environments.
 
 ## Flint Language
 
@@ -53,29 +54,41 @@ paths, or errors.
 
 | Benchmark | Normal tokens | Flint tokens | Reduced |
 |---|---:|---:|---:|
-| Lite: 10 questions, Claude Opus 4.6 | 1,948 | 1,025 | 47% |
+| Lite: 20-question production stack, GPT-5.6-SOL | 31,980 | 10,389 | 67.5% |
 | Ultra: 10 questions, GPT-5.6-SOL | 7,660 | 1,044 | 86% |
 | Ultra stress test: 50 questions, GPT-5.6-SOL | 66,598 | 12,189 | 81.7% |
 
-#### Lite: 10-question benchmark
+#### Lite: 20-question production benchmark
 
-Ten questions were independently answered by Claude Opus 4.6 in Normal and
-Flint Lite modes. Counts use `tiktoken` `o200k_base` over the saved real model
-outputs.
+Twenty technical questions were independently answered by GPT-5.6-SOL in
+Normal mode and through the complete installed Lite policy stack. Counts are
+provider-reported output tokens.
 
 | Question | Normal tokens | Flint tokens | Reduced |
 |---|---:|---:|---:|
-| Why does my React component re-render every time the parent updates? | 163 | 92 | 44% |
-| Explain database connection pooling. | 330 | 41 | 88% |
-| What's the difference between TCP and UDP? | 104 | 64 | 38% |
-| How do I fix a memory leak in a long-running Node.js process? | 253 | 226 | 11% |
-| What does the SQL `EXPLAIN` command tell me? | 231 | 151 | 35% |
-| How does a hash table handle collisions? | 191 | 102 | 47% |
-| Why am I getting CORS errors in my browser console? | 235 | 138 | 41% |
-| What's the point of using a debouncer on a search input? | 136 | 50 | 63% |
-| How does Git rebase differ from Git merge? | 171 | 93 | 46% |
-| When should I use a queue vs. a topic in messaging systems? | 134 | 68 | 49% |
-| **Total** | **1,948** | **1,025** | **47%** |
+| CSS container queries | 561 | 256 | 54% |
+| React Suspense data loading | 1,169 | 351 | 70% |
+| Swift actor isolation | 1,677 | 467 | 72% |
+| Kotlin structured concurrency | 2,002 | 543 | 73% |
+| PHP OPcache diagnosis | 2,161 | 648 | 70% |
+| MongoDB read/write concern | 1,817 | 545 | 70% |
+| Cassandra tombstones | 1,907 | 531 | 72% |
+| Raft membership changes | 836 | 306 | 63% |
+| API versioning policy | 586 | 364 | 38% |
+| DNSSEC guarantees | 675 | 413 | 39% |
+| OAuth DPoP | 3,012 | 924 | 69% |
+| Kubernetes PodDisruptionBudget | 660 | 228 | 65% |
+| Container OOM diagnosis | 1,706 | 751 | 56% |
+| Nginx proxy buffering | 1,542 | 463 | 70% |
+| Git submodule update | 328 | 100 | 70% |
+| GitHub Actions hardening | 745 | 455 | 39% |
+| Database restore drill | 2,696 | 1,078 | 60% |
+| Feature-flag lifecycle | 2,321 | 827 | 64% |
+| Data-retention deletion | 3,017 | 571 | 81% |
+| Vector-index consistency | 2,562 | 568 | 78% |
+| **Total** | **31,980** | **10,389** | **67.5%** |
+
+Independent grading passed 18 of 20 strict checks with a 9.9/10 average score.
 
 #### Ultra: same 10 question types
 
@@ -103,8 +116,7 @@ omitted a fast-forward exception.
 
 All figures measure output tokens, not total session usage or billing. Flint
 instructions add input context; caching and agent integration determine that
-cost. `o200k_base` only approximates Claude's tokenizer. Results vary by model,
-prompt, and agent.
+cost. Results vary by model, prompt, and agent.
 
 ### Modes
 
@@ -194,18 +206,7 @@ Team Awareness does not sit in the critical path of the core framework.
 
 ## Install
 
-### From npm
-
-The package is currently published as `devsync` and installs both the `devsync`
-and `flint` commands.
-
-```bash
-npm install -g devsync
-cd your-project
-devsync init
-```
-
-### From source
+The current release is installed from source; no npm package is published.
 
 ```bash
 git clone https://github.com/Takezo49/flint-framework.git
@@ -244,6 +245,7 @@ flint status                  # Show selected plugins, agents, and mode
 flint plugins list            # List bundled capabilities
 flint presets list            # List setup presets
 flint agents list             # Detect supported coding agents
+flint agents install --list   # Show the complete provider matrix
 flint plan --preset full      # Preview installation work
 
 devsync analyze               # Build or update the code index

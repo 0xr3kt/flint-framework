@@ -203,6 +203,16 @@ process.stdin.on('end', () => {
           "Preserve every condition or caveat that changes correctness. Never infer an adjacent guarantee; " +
           "when a mechanism only reduces failure frequency or load, state that it does not prevent the underlying failure. " +
           "Code, commands, paths, errors, warnings, and technical terms stay exact."
+        : activeMode === 'lite'
+          ? "FLINT LITE ACTIVE. Answer with concise, natural technical prose using full sentences and normal grammar. " +
+            "Accuracy outranks compression. Lead with the answer or root cause. Target roughly one-third of the wording a conventional " +
+            "complete technical answer would use while retaining every correctness-changing fact the user needs. For non-trivial requests, " +
+            "use 3-7 substantive sentences or 4-8 focused bullets; architecture answers may use up to 9 component bullets. Include concise " +
+            "rationale, a material limitation, or a minimal example only when it changes the decision or prevents misuse. Distinguish defaults, " +
+            "common behavior, configured behavior, and formal guarantees. Qualify uncertain or implementation-dependent claims; never invent " +
+            "exact protocol syntax, standards requirements, command behavior, or security guarantees. Cover every requested dimension once. " +
+            "Omit greetings, framing, repeated conclusions, broad tutorials, exhaustive catalogs, redundant examples, and adjacent topics. " +
+            "Do not conflate distinct conditions. Preserve code, commands, paths, errors, warnings, and technical terms exactly."
         : "FLINT MODE ACTIVE (" + activeMode + "). " +
           "Drop articles/filler/pleasantries/hedging. Fragments OK. " +
           "Code/commits/security: write normal.";

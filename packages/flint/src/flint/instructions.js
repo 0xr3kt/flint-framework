@@ -13,7 +13,7 @@ const POLICY_BLOCK = [
   '',
   'Flint is active from message one and applies to every response. No activation command is required.',
   '',
-  '- Default enforcement mode: `lite` using native agent instructions and skills.',
+  '- Default enforcement mode: `lite` using concise natural prose with per-turn reinforcement.',
   '- `ultra` generates minimum sufficient compressed prose directly and receives per-turn reinforcement.',
   '- `technical_strict` routes through the fail-closed AST gateway.',
   '- “talk like flint” enables Flint in every supported agent.',

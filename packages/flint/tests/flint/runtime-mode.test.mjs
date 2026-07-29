@@ -41,6 +41,21 @@ test('injects strong per-turn reinforcement in native ultra mode', (t) => {
   assert.match(context, /Default to 1-6 short lines/);
 });
 
+test('injects natural concise reinforcement in native lite mode', (t) => {
+  const result = runHook(
+    temporaryHome(t, 'lite'),
+    'Explain database connection pooling.',
+  );
+
+  const context = result.hookSpecificOutput.additionalContext;
+  assert.match(context, /FLINT LITE ACTIVE/);
+  assert.match(context, /full sentences and normal grammar/);
+  assert.match(context, /Accuracy outranks compression/);
+  assert.match(context, /roughly one-third/);
+  assert.match(context, /3-7 substantive sentences/);
+  assert.match(context, /never invent exact protocol syntax/);
+});
+
 test('does not inject native reinforcement in technical_strict mode', (t) => {
   const result = runHook(
     temporaryHome(t, 'technical_strict'),
