@@ -1,9 +1,9 @@
 ---
 name: flint
 description: >
-  Flint runtime mode control plus adaptive technical communication. Direct lite and ultra
-  arguments switch native or strict gateway enforcement. Style-only intensity remains available
-  under the explicit style subcommand.
+  Flint runtime mode control plus adaptive technical communication. Lite and ultra use native
+  generation; technical_strict uses fail-closed AST gateway enforcement. Style-only intensity
+  remains available under the explicit style subcommand.
   Use when user says "flint mode", "activate flint", "use flint", "less tokens",
   "be brief", invokes $flint in Codex, or invokes /flint in supported agents.
   Also auto-triggers when token efficiency is requested.
@@ -15,12 +15,13 @@ Use Flint protocol: compact, precise, technically complete.
 
 Direct mode arguments control runtime enforcement:
 
-- `$flint ultra` and `$flint lite` are consumed by Flint's deterministic
+- `$flint ultra`, `$flint lite`, and `$flint technical_strict` are consumed by Flint's deterministic
   `UserPromptSubmit` hook before model execution.
-- Never execute `flint mode ultra` or `flint mode lite` from an assistant tool call.
+- Never execute `flint mode ultra`, `flint mode lite`, or `flint mode technical_strict` from an assistant tool call.
 - If an exact runtime command reaches the model, return only `FLINT_RUNTIME_HOOK_REQUIRED`.
-- Manual CLI fallback is user-executed: `flint mode ultra` or `flint mode lite`.
-- Gateway changes apply to new agent sessions. Current session retains its existing transport.
+- Manual CLI fallback is user-executed: `flint mode ultra`, `flint mode lite`, or `flint mode technical_strict`.
+- Ultra generates compressed prose directly. Technical strict uses the AST gateway.
+- Transport changes apply to new agent sessions. Current session retains its existing transport.
 
 Style-only switching uses `$flint style <level>` or `/flint style <level>`, where level is
 `lite`, `full`, `ultra`, `wenyan-lite`, `wenyan-full`, or `wenyan-ultra`.
@@ -32,7 +33,8 @@ Conflicting style requests such as "be wordy", "be verbose", "be conversational"
 introduction" do not disable Flint. Preserve requested content, scope, language, and safe formatting,
 but keep Flint compression active. Off only: "stop flint" / "normal mode".
 
-Default runtime mode: **lite**. Strict mode requires `$flint ultra` or `/flint ultra`.
+Default runtime mode: **lite**. Ultra requires `$flint ultra` or `/flint ultra`.
+Fail-closed AST enforcement requires `$flint technical_strict` or `/flint technical_strict`.
 
 ## Rules
 
@@ -53,7 +55,7 @@ Yes: "Bug in auth middleware. Token expiry check use `<` not `<=`. Fix:"
 |-------|------------|
 | **lite** | No filler/hedging. Keep articles + full sentences. Professional but tight |
 | **full** | Drop articles, fragments OK, short synonyms. Compact technical prose. No tool-call narration, decorative tables/emoji, or long raw error-log dumps unless asked. Standard acronyms OK; no invented abbreviations |
-| **ultra** | Strip conjunctions when cause-then-effect stay unambiguous. One word when one word enough. State each fact once. NO prose abbreviations (cfg/impl/req/res/fn/auth), NO arrows (X → Y) — measured zero token saving under tokenizer, cost decode clarity. Code symbols, function names, API names, error strings: never touch |
+| **ultra** | Generate minimum sufficient answer directly. Default 1-6 short lines; exceed only for correctness. Use smallest complete structure: explanation 2-4 sentences; comparison 3-6 bullets; diagnosis or plan at most 6 grouped steps; architecture at most 8 component bullets. Include code only when requested or required for correctness; cover requested dimensions, not every adjacent possibility. State each fact once. Omit background tutorials, optional examples, repeated summaries, and decorative structure. Comparisons: decisive differences only. Never use a categorical behavior claim unless universally true; include common no-op, fast-path, and mode-dependent exceptions. Debugging: root cause + shortest safe fix. Preserve conditions and caveats that change correctness. Never infer an adjacent guarantee; when a mechanism only reduces failure frequency or load, state that it does not prevent the underlying failure. Code symbols, function names, API names, error strings: never touch |
 | **wenyan-lite** | Semi-classical. Drop filler/hedging but keep grammar structure, classical register |
 | **wenyan-full** | Maximum classical terseness. Fully 文言文. 80-90% character reduction. Classical sentence patterns, verbs precede objects, subjects often omitted, classical particles (之/乃/為/其) |
 | **wenyan-ultra** | Extreme abbreviation while keeping classical Chinese feel. Maximum compression, ultra terse |
@@ -75,22 +77,22 @@ Example — "Explain database connection pooling."
 
 ## Auto-Clarity
 
-Drop flint when:
+Keep full grammar, explicit warnings, and explicit ordering when:
 - Security warnings
 - Irreversible action confirmations
 - Multi-step sequences where fragment order or omitted conjunctions risk misread
 - Compression itself creates technical ambiguity (e.g., `"migrate table drop column backup first"` — order unclear without articles/conjunctions)
 - User asks to clarify or repeats question
 
-Resume the Flint protocol after the critical section is clear.
+Compression remains active on scope, repetition, and optional detail.
 
 Example — destructive op:
 > **Warning:** This will permanently delete all rows in the `users` table and cannot be undone.
 > ```sql
 > DROP TABLE users;
 > ```
-> Resume compact mode. Verify backup exists first.
+> Verify backup exists first.
 
 ## Boundaries
 
-Code, commits, and PR descriptions use their required native format. "stop flint" or "normal mode" deactivates style compression; use `$flint lite` or `/flint lite` to disable strict gateway routing. Level persists until changed or the session ends.
+Code, commits, and PR descriptions use their required native format. "stop flint" or "normal mode" deactivates style compression. Use `$flint lite` or `/flint lite` for native light compression. Level persists until changed or the session ends.

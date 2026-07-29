@@ -191,12 +191,25 @@ process.stdin.on('end', () => {
     }
 
     if (activeMode && !INDEPENDENT_MODES.has(activeMode)) {
+      const additionalContext = activeMode === 'ultra'
+        ? "FLINT ULTRA ACTIVE. Generate final answer directly as minimum sufficient technical prose. " +
+          "Default 1-6 short lines; exceed only when correctness requires it. State each fact once. " +
+          "Use smallest complete structure: explanation 2-4 sentences; comparison 3-6 bullets; " +
+          "diagnosis or plan at most 6 grouped steps; architecture at most 8 component bullets. " +
+          "Include code only when requested or required for correctness; cover requested dimensions, not every adjacent possibility. " +
+          "Omit greetings, framing, background tutorials, repeated summaries, and optional examples. " +
+          "Comparisons: decisive differences only. Never use a categorical behavior claim unless universally true; " +
+          "include common no-op, fast-path, and mode-dependent exceptions. Debugging: root cause and shortest safe fix. " +
+          "Preserve every condition or caveat that changes correctness. Never infer an adjacent guarantee; " +
+          "when a mechanism only reduces failure frequency or load, state that it does not prevent the underlying failure. " +
+          "Code, commands, paths, errors, warnings, and technical terms stay exact."
+        : "FLINT MODE ACTIVE (" + activeMode + "). " +
+          "Drop articles/filler/pleasantries/hedging. Fragments OK. " +
+          "Code/commits/security: write normal.";
       process.stdout.write(JSON.stringify({
         hookSpecificOutput: {
           hookEventName: "UserPromptSubmit",
-          additionalContext: "FLINT MODE ACTIVE (" + activeMode + "). " +
-            "Drop articles/filler/pleasantries/hedging. Fragments OK. " +
-            "Code/commits/security: write normal."
+          additionalContext
         }
       }));
     }

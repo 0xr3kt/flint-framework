@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 250" role="img" aria-labelledby="title desc">
+  <title id="title">Flint Framework is under active development</title>
+  <desc id="desc">The spark is live. The forge is still hot. More tools, agents, and ways to build are coming.</desc>
+  <rect width="1200" height="250" rx="18" fill="#071312"/>
+  <g stroke="#12302d" stroke-width="1" opacity="0.72">
+    <path d="M0 50h1200M0 100h1200M0 150h1200M0 200h1200"/>
+    <path d="M100 0v250M200 0v250M300 0v250M400 0v250M500 0v250M600 0v250M700 0v250M800 0v250M900 0v250M1000 0v250M1100 0v250"/>
+  </g>
+  <g transform="translate(66 48)">
+    <rect width="154" height="154" rx="28" fill="#0b1c1a" stroke="#24ebd9" stroke-opacity="0.42"/>
+    <path d="m31 111 30-76 27 44-20 39Z" fill="#f4fffd"/>
+    <path d="m123 111-30-76-27 44 20 39Z" fill="#24ebd9"/>
+    <path d="m77 59 5 16 16 5-16 5-5 16-5-16-16-5 16-5Z" fill="#24ebd9"/>
+    <circle cx="77" cy="80" r="4" fill="#071312"/>
+  </g>
+  <g transform="translate(264 56)">
+    <text x="0" y="18" fill="#24ebd9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" letter-spacing="3">BUILD STATUS / ACTIVE</text>
+    <text x="0" y="74" fill="#f4fffd" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="42" font-weight="800">THE SPARK IS LIVE. THE FORGE IS STILL HOT.</text>
+    <text x="1" y="116" fill="#a9c5c1" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="22">More tools. More agents. More ways to build.</text>
+    <text x="1" y="151" fill="#24ebd9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16">Flint is growing in public. Shape what ships next.</text>
+  </g>
+  <rect x="0" y="242" width="1200" height="8" fill="#24ebd9"/>
+</svg>

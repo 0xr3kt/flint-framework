@@ -5,6 +5,7 @@ const { FlintError } = require('./errors');
 const FLINT_MODES = Object.freeze({
   LITE: 'lite',
   ULTRA: 'ultra',
+  TECHNICAL_STRICT: 'technical_strict',
 });
 const DEFAULT_FLINT_MODE = FLINT_MODES.LITE;
 
@@ -15,12 +16,12 @@ function normalizeFlintMode(mode = DEFAULT_FLINT_MODE) {
   return mode;
 }
 
-function assertUltraMode(mode) {
+function assertTechnicalStrictMode(mode) {
   const normalized = normalizeFlintMode(mode);
-  if (normalized !== FLINT_MODES.ULTRA) {
+  if (normalized !== FLINT_MODES.TECHNICAL_STRICT) {
     throw new FlintError(
       'FLINT_GATEWAY_MODE_REQUIRED',
-      'Model gateway requires explicit ultra mode',
+      'Model gateway requires explicit technical_strict mode',
     );
   }
   return normalized;
@@ -29,6 +30,6 @@ function assertUltraMode(mode) {
 module.exports = {
   DEFAULT_FLINT_MODE,
   FLINT_MODES,
-  assertUltraMode,
+  assertTechnicalStrictMode,
   normalizeFlintMode,
 };

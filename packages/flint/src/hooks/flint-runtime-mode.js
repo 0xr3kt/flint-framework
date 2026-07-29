@@ -2,11 +2,30 @@
 'use strict';
 
 const path = require('path');
+const fs = require('fs');
+const os = require('os');
 const { spawnSync } = require('child_process');
 
-const MODE_PATTERN = /^(?:\$flint|FLINT_RUNTIME_SWITCH)\s+(ultra|lite)(?:\r?\n|$)/i;
+const MODE_PATTERN = /^(?:\$flint|FLINT_RUNTIME_SWITCH)\s+(technical_strict|ultra|lite)(?:\r?\n|$)/i;
 const MAX_INPUT_BYTES = 64 * 1024;
 const MAX_OUTPUT_BYTES = 256 * 1024;
+const VALID_RUNTIME_MODES = new Set(['lite', 'ultra', 'technical_strict']);
+
+const ULTRA_REINFORCEMENT = [
+  'FLINT ULTRA ACTIVE.',
+  'Generate final answer directly as minimum sufficient technical prose.',
+  'Default to 1-6 short lines; use more only when correctness requires it.',
+  'Use smallest complete structure: explanation 2-4 sentences; comparison 3-6 bullets; diagnosis or plan at most 6 grouped steps; architecture at most 8 component bullets.',
+  'Include code only when requested or required for correctness; cover requested dimensions, not every adjacent possibility.',
+  'State each fact once.',
+  'Omit greetings, framing, background tutorials, repeated summaries, and optional examples.',
+  'For comparisons, give only decisive differences.',
+  'Never use a categorical behavior claim unless universally true; include common no-op, fast-path, and mode-dependent exceptions.',
+  'For debugging, give root cause and shortest safe fix path.',
+  'Preserve every condition or caveat that changes correctness.',
+  'Never infer an adjacent guarantee; when a mechanism only reduces failure frequency or load, state that it does not prevent the underlying failure.',
+  'Preserve code, commands, paths, errors, warnings, and technical terms exactly.',
+].join(' ');
 
 function runtimeCliEntrypoint() {
   const index = process.argv.indexOf('--runtime-cli');
@@ -22,6 +41,26 @@ function runtimeCliEntrypoint() {
 function parseMode(prompt) {
   if (typeof prompt !== 'string') return null;
   return MODE_PATTERN.exec(prompt.trim().replace(/[ \t]+/g, ' '))?.[1]?.toLowerCase() ?? null;
+}
+
+function flintHome() {
+  return path.resolve(process.env.FLINT_HOME ?? path.join(os.homedir(), '.flint'));
+}
+
+function readRuntimeMode(home = flintHome()) {
+  const file = path.join(home, 'state.json');
+  try {
+    const stat = fs.lstatSync(file);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_INPUT_BYTES) return null;
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return VALID_RUNTIME_MODES.has(parsed?.mode) ? parsed.mode : null;
+  } catch {
+    return null;
+  }
+}
+
+function reinforcement(mode) {
+  return mode === 'ultra' ? ULTRA_REINFORCEMENT : null;
 }
 
 function switchMode(mode) {
@@ -56,6 +95,15 @@ function hookResult(text) {
   };
 }
 
+function contextResult(text) {
+  return {
+    hookSpecificOutput: {
+      hookEventName: 'UserPromptSubmit',
+      additionalContext: text,
+    },
+  };
+}
+
 let input = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => {
@@ -67,9 +115,13 @@ process.stdin.on('end', () => {
   try {
     const payload = JSON.parse(input);
     const mode = parseMode(payload.prompt);
-    if (!mode) return;
-    const result = switchMode(mode);
-    process.stdout.write(JSON.stringify(hookResult(result.text)));
+    if (mode) {
+      const result = switchMode(mode);
+      process.stdout.write(JSON.stringify(hookResult(result.text)));
+      return;
+    }
+    const reminder = reinforcement(readRuntimeMode());
+    if (reminder) process.stdout.write(JSON.stringify(contextResult(reminder)));
   } catch {
     process.stdout.write(JSON.stringify(hookResult('FLINT_MODE_SWITCH_FAILED')));
   }
@@ -77,8 +129,12 @@ process.stdin.on('end', () => {
 
 module.exports = {
   MODE_PATTERN,
+  ULTRA_REINFORCEMENT,
+  contextResult,
   hookResult,
   parseMode,
+  readRuntimeMode,
+  reinforcement,
   runtimeCliEntrypoint,
   switchMode,
 };

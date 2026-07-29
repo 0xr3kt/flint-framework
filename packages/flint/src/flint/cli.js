@@ -35,6 +35,7 @@ Usage:
   flint status
   flint mode ultra [--agent <name>] [--dry-run]
   flint mode lite [--agent <name>] [--dry-run]
+  flint mode technical_strict [--agent <name>] [--dry-run]
   flint gateway status
   flint gateway serve
 
@@ -208,14 +209,17 @@ async function runCli(argv, runtime = {}) {
 
     if (group === 'mode') {
       if (!action) {
-        throw new FlintError('INVALID_ARGUMENT', 'mode requires lite or ultra');
+        throw new FlintError(
+          'INVALID_ARGUMENT',
+          'mode requires lite, ultra, or technical_strict',
+        );
       }
       const mode = normalizeFlintMode(action);
       const knownAgents = agentsFor(options, context);
       const agents = knownAgents.length > 0
         ? knownAgents
-        : mode === FLINT_MODES.LITE ? ['codex', 'claude', 'gemini'] : [];
-      if (mode === FLINT_MODES.ULTRA && agents.length === 0) {
+        : ['codex', 'claude', 'gemini'];
+      if (mode === FLINT_MODES.TECHNICAL_STRICT && agents.length === 0) {
         throw new FlintError(
           'NO_AGENTS',
           'No supported agent detected. Pass --agent codex, --agent claude, or --agent gemini.',
@@ -225,7 +229,7 @@ async function runCli(argv, runtime = {}) {
       output(`Agents: ${agents.join(', ') || 'none'}\n`);
       if (options.dryRun) return 0;
 
-      if (mode === FLINT_MODES.ULTRA) {
+      if (mode === FLINT_MODES.TECHNICAL_STRICT) {
         const installGateway = runtime.gatewayInstaller ?? ensureGatewayInstalled;
         const result = await installGateway({
           agents,
@@ -237,7 +241,7 @@ async function runCli(argv, runtime = {}) {
         for (const item of result.skipped ?? []) {
           output(`Skipped ${item.agent}: ${item.reason}\n`);
         }
-        output('Ultra mode active. Restart agent sessions to use strict AST routing.\n');
+        output('Technical strict mode active. Restart agent sessions to use AST routing.\n');
         return 0;
       }
 
@@ -245,10 +249,15 @@ async function runCli(argv, runtime = {}) {
       await uninstallGateway({
         agents,
         flintHome: options.home,
+        keepService: true,
         userHome: runtime.userHome,
       });
       saveState({ ...context.state, mode }, options.home);
-      output('Lite mode active. Restart agent sessions to use native routing.\n');
+      if (mode === FLINT_MODES.ULTRA) {
+        output('Ultra mode active. Native compressed generation applies after restarting gateway-routed sessions.\n');
+      } else {
+        output('Lite mode active. Native routing applies after restarting gateway-routed sessions.\n');
+      }
       return 0;
     }
 

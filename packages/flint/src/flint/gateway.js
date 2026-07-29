@@ -5,7 +5,7 @@ const { FlintError } = require('./errors');
 const {
   DEFAULT_FLINT_MODE,
   FLINT_MODES,
-  assertUltraMode,
+  assertTechnicalStrictMode,
   normalizeFlintMode,
 } = require('./modes');
 const {
@@ -24,6 +24,7 @@ const STRICT_POLICY = Object.freeze({ allowedBlockTypes: STRICT_BLOCK_TYPES });
 const FLINT_SYSTEM_DIRECTIVE = [
   'Return exactly one JSON object matching the supplied Flint response schema.',
   'Represent explanations as concise atomic fact blocks.',
+  'Keep each fact block on one line; use separate fact blocks for separate bullets or numbered items.',
   'Never emit greetings, introductions, conclusions, offers, or execution narration.',
   'Use only fact, command, warning, and code blocks.',
   'Copy protected technical content exactly from the task; never paraphrase it.',
@@ -43,7 +44,7 @@ function strictPolicy(policy = {}) {
 }
 
 function buildExecutionRequest(userPrompt, options = {}) {
-  assertUltraMode(options.mode);
+  assertTechnicalStrictMode(options.mode);
   if (typeof userPrompt !== 'string' || userPrompt.trim().length === 0) {
     throw new FlintError('INVALID_FLINT_REQUEST', 'userPrompt must be a non-empty string');
   }
@@ -77,13 +78,13 @@ async function executeFlintGateway({
   userPrompt,
   execute,
   policy = {},
-  mode = DEFAULT_FLINT_MODE,
+  mode = FLINT_MODES.TECHNICAL_STRICT,
 }) {
   if (typeof execute !== 'function') {
     throw new FlintError('INVALID_FLINT_REQUEST', 'execute must be an async model adapter');
   }
 
-  assertUltraMode(mode);
+  assertTechnicalStrictMode(mode);
   const request = buildExecutionRequest(userPrompt, { mode });
   let rawResult;
   try {
@@ -114,11 +115,11 @@ async function executeFlintGateway({
 }
 
 class FlintGateway {
-  constructor({ execute, policy = {}, mode = DEFAULT_FLINT_MODE }) {
+  constructor({ execute, policy = {}, mode = FLINT_MODES.TECHNICAL_STRICT }) {
     if (typeof execute !== 'function') {
       throw new FlintError('INVALID_FLINT_REQUEST', 'execute must be an async model adapter');
     }
-    this.mode = assertUltraMode(mode);
+    this.mode = assertTechnicalStrictMode(mode);
     this.execute = execute;
     this.policy = Object.freeze(strictPolicy(policy));
   }

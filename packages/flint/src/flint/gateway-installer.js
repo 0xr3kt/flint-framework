@@ -674,8 +674,9 @@ async function gatewayHealth(config, fetchImpl = globalThis.fetch) {
 async function waitForGatewayHealth(config, options = {}) {
   const attempts = options.attempts ?? 30;
   const intervalMs = options.intervalMs ?? 100;
+  const healthCheck = options.healthCheck ?? gatewayHealth;
   for (let attempt = 0; attempt < attempts; attempt++) {
-    if (await gatewayHealth(config, options.fetchImpl)) return true;
+    if (await healthCheck(config, options.fetchImpl)) return true;
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
   return false;
@@ -721,8 +722,16 @@ async function ensureGatewayInstalled(options = {}) {
   }
   let healthy = false;
   if (!options.skipService) {
-    installGatewayService({ entrypoint, flintHome, userHome });
-    healthy = await waitForGatewayHealth(config, { fetchImpl: options.fetchImpl });
+    const healthCheck = options.healthCheck ?? gatewayHealth;
+    const serviceInstaller = options.serviceInstaller ?? installGatewayService;
+    healthy = await healthCheck(config, options.fetchImpl);
+    if (!healthy) {
+      serviceInstaller({ entrypoint, flintHome, userHome });
+      healthy = await waitForGatewayHealth(config, {
+        fetchImpl: options.fetchImpl,
+        healthCheck,
+      });
+    }
     if (!healthy) {
       throw new FlintError(
         'GATEWAY_START_FAILED',
@@ -763,12 +772,14 @@ async function disableGateway(options = {}) {
     gatewayUrl,
     userHome,
   }));
-  const stopped = stopGatewayService({
-    entrypoint: options.entrypoint ?? require.resolve('./model-gateway'),
-    flintHome,
-    skipService: options.skipService,
-    userHome,
-  });
+  const stopped = options.keepService
+    ? false
+    : stopGatewayService({
+      entrypoint: options.entrypoint ?? require.resolve('./model-gateway'),
+      flintHome,
+      skipService: options.skipService,
+      userHome,
+    });
   return { agents, files, stopped };
 }
 
