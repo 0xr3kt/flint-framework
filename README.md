@@ -51,12 +51,37 @@ paths, or errors.
 
 ### Token impact
 
-Across 10 developer prompts measured with real model token counts, Flint reduced
-**output tokens by 65% on average**, with a **22–87% range**.
+Ten questions were independently answered by Claude Opus 4.6 in Normal and
+Flint Lite modes. Counts use `tiktoken` `o200k_base` over the saved real model
+outputs.
 
-This measures output reduction, not total session usage. Results vary by model,
-prompt, and agent. Short replies may save little or may cost more overall once
-input context is included.
+| Question | Normal tokens | Flint tokens | Reduced |
+|---|---:|---:|---:|
+| Why does my React component re-render every time the parent updates? | 163 | 92 | 44% |
+| Explain database connection pooling. | 330 | 41 | 88% |
+| What's the difference between TCP and UDP? | 104 | 64 | 38% |
+| How do I fix a memory leak in a long-running Node.js process? | 253 | 226 | 11% |
+| What does the SQL `EXPLAIN` command tell me? | 231 | 151 | 35% |
+| How does a hash table handle collisions? | 191 | 102 | 47% |
+| Why am I getting CORS errors in my browser console? | 235 | 138 | 41% |
+| What's the point of using a debouncer on a search input? | 136 | 50 | 63% |
+| How does Git rebase differ from Git merge? | 171 | 93 | 46% |
+| When should I use a queue vs. a topic in messaging systems? | 134 | 68 | 49% |
+| **Total** | **1,948** | **1,025** | **47%** |
+
+These are output-token counts, not total session usage. `o200k_base` provides a
+consistent comparison but only approximates Claude's tokenizer. Results vary by
+model, prompt, and agent; short replies may save less.
+
+### Lite versus Ultra
+
+| | Flint Lite | Flint Ultra |
+|---|---|---|
+| Output | Concise technical prose | Strict JSON response AST |
+| Enforcement | Native agent instructions | Model gateway and JSON Schema |
+| Structure | Human-readable Markdown | `fact`, `command`, `warning`, and `code` blocks |
+| Failure behavior | Best-effort concision | Fails closed with `FLINT_POLICY_REJECTED` |
+| Best for | Daily development | Automation and deterministic integrations |
 
 ### Lite
 
